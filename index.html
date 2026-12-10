@@ -3,9 +3,17 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#f6f4ed">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" data-scheme="light" media="(prefers-color-scheme: light)" content="#eff0e8">
+    <meta name="theme-color" data-scheme="dark" media="(prefers-color-scheme: dark)" content="#191919">
     <meta name="robots" content="noindex, nofollow">
     <title>FoodBank · Recipe book</title>
+    <script>
+      try {
+        const theme = localStorage.getItem('foodbank-theme');
+        if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+      } catch { /* Use system appearance when storage is unavailable. */ }
+    </script>
   </head>
   <body>
     <div id="app"></div>

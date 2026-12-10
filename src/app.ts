@@ -74,6 +74,30 @@ function empty(title: string, text: string, action = '') {
     + '</h2><p>' + html(text) + '</p>' + action + '</div>';
 }
 
+function themePicker() {
+  const theme = document.documentElement.dataset.theme ?? 'system';
+  return '<label class="theme-picker">Theme <select id="theme">'
+    + option('system', 'System', theme) + option('light', 'Light', theme) + option('dark', 'Dark', theme) + '</select></label>';
+}
+
+function syncTheme(theme: string) {
+  const root = document.documentElement;
+  if (theme === 'light' || theme === 'dark') root.dataset.theme = theme;
+  else delete root.dataset.theme;
+
+  document.querySelectorAll<HTMLMetaElement>('meta[data-scheme]').forEach(meta => {
+    const scheme = meta.dataset.scheme;
+    meta.media = root.dataset.theme ? (root.dataset.theme === scheme ? 'all' : 'not all') : `(prefers-color-scheme: ${scheme})`;
+  });
+  const picker = document.querySelector<HTMLSelectElement>('#theme');
+  if (picker) picker.value = root.dataset.theme ?? 'system';
+}
+
+syncTheme(document.documentElement.dataset.theme ?? 'system');
+window.addEventListener('storage', event => {
+  if (event.key === 'foodbank-theme') syncTheme(event.newValue ?? 'system');
+});
+
 function render() {
   if (!store) return;
   const content = cooking ? renderCooking() : page === 'Recipes'
@@ -85,8 +109,8 @@ function render() {
     + '<a class="brand" href="./" data-action="home"><span>' + icon('leaf') + '</span>FoodBank</a>'
     + '<nav aria-label="Main">' + nav + '</nav><div class="sidebar-footer"><div class="account">'
     + icon('shield') + '<span>' + html(localPreview ? 'Local preview' : account) + '</span></div>'
-    + button('backup', 'Export kitchen', 'quiet') + (localPreview ? '' : button('signout', 'Sign out', 'quiet'))
-    + '</div></aside><main id="main" tabindex="-1">' + content + '</main></div>';
+    + themePicker() + '<div class="sidebar-actions">' + button('backup', 'Export kitchen', 'quiet')
+    + (localPreview ? '' : button('signout', 'Sign out', 'quiet')) + '</div></div></aside><main id="main" tabindex="-1">' + content + '</main></div>';
   updateTimers();
 }
 
@@ -590,7 +614,8 @@ function planEditor(entry?: Entry<'plan'>, date?: string) {
 
 function signInScreen(reason = '') {
   store = null;
-  app.innerHTML = '<main class="auth-screen"><a class="brand" href="./"><span>' + icon('leaf') + '</span>FoodBank</a>'
+  app.innerHTML = '<main class="auth-screen"><header class="auth-heading"><a class="brand" href="./"><span>' + icon('leaf') + '</span>FoodBank</a>'
+    + themePicker() + '</header>'
     + '<section class="auth-panel"><div class="empty-icon">' + icon('shield') + '</div><h1>Sign in to your kitchen</h1>'
     + (setupError ? '<p>The hosted kitchen needs its Supabase connection before sign-in is available.</p>'
       : '<p>Use your FoodBank account to open your recipes and shopping lists.</p><form id="signin"><label>Email<input name="email" type="email" autocomplete="username" required></label>'
@@ -952,6 +977,11 @@ document.addEventListener('input', event => {
 
 document.addEventListener('change', async event => {
   const field = event.target as HTMLInputElement | HTMLSelectElement;
+  if (field.id === 'theme') {
+    syncTheme(field.value);
+    try { localStorage.setItem('foodbank-theme', field.value); } catch { /* Keep the choice for this page. */ }
+    return;
+  }
   if (!store || busy) return;
   const action = field.dataset.change ?? field.id;
   const id = field.closest<HTMLElement>('[data-id]')?.dataset.id ?? '';
