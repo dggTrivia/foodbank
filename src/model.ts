@@ -27,13 +27,13 @@ export function labelKey(text: string) {
   return text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
-export function tagsFrom(values: string[]) {
+export function tagsFrom(values: string[], limit = 48) {
   const result = new Map<string, string>();
   for (const value of values) {
     const tag = value.trim().replace(/\s+/g, ' ');
     if (tag && !result.has(labelKey(tag))) result.set(labelKey(tag), tag);
   }
-  return [...result.values()].slice(0, 48);
+  return [...result.values()].slice(0, limit);
 }
 
 export function safeLink(value: string) {

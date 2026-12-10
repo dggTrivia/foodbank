@@ -36,7 +36,7 @@ Use synthetic data and disposable accounts before adding real kitchen entries.
 
 ## Codex recipe imports
 
-Give Codex the source links and ask it to return a batch in this format. Paste the JSON into **Add recipe → Codex import**, then review what to save. Quantities can be numeric or fractions. Store temperatures in the step text. Use minutes for times, and use zero-based ingredient indexes when linking amounts to steps.
+Give Codex the source links and ask it to return a batch in this format. Include useful tags supported by the source, such as cuisine, main protein, noodles, one pot, serve cold, budget-friendly, or day-before prep. Paste the JSON into **Add recipe → Codex import**, then review what to save. FoodBank adds tags from the recipe's timing, ingredients, title, and directions. Use **Write a recipe** in the same dialog for your own recipes. Quantities can be numeric or fractions. Store temperatures in the step text. Use minutes for times, and use zero-based ingredient indexes when linking amounts to steps.
 
 ```json
 {

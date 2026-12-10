@@ -1,4 +1,5 @@
 import { labelKey, type Ingredient, type Version } from './model.ts';
+import { canonicalIngredient } from './catalogue.ts';
 
 const fractions: Record<string, string> = { '¼': '1/4', '½': '1/2', '¾': '3/4', '⅓': '1/3', '⅔': '2/3', '⅛': '1/8', '⅜': '3/8', '⅝': '5/8', '⅞': '7/8' };
 const normalizeNumber = (value: string) => value.replace(/[¼½¾⅓⅔⅛⅜⅝⅞]/g, symbol => ' ' + fractions[symbol])
@@ -32,15 +33,12 @@ const keys = [...aliases.keys()].sort((a, b) => b.length - a.length);
 const unitPattern = new RegExp('^(?:' + keys.map(key => key.split(' ').map(word => word + '\\.?').join('\\s+')).join('|') + ')(?=\\s|$|/)', 'i');
 const unitAlias = (value: string) => aliases.get(labelKey(value).replace(/\./g, ''));
 const keptUnits = new Set(['tsp', 'tbsp', 'g', 'kg', 'ml', 'dl', 'l']);
-const foodAliases: Record<string, string> = { 'onions': 'onion', 'eggs': 'egg', 'carrots': 'carrot', 'lemons': 'lemon', 'limes': 'lime', 'potatoes': 'potato', 'spring onions': 'scallion', 'scallions': 'scallion', 'spring onion': 'scallion', 'garlic cloves': 'garlic', 'chickpea': 'chickpeas' };
-
 export function foodKey(name: string) {
-  const plain = labelKey(name);
-  return Object.hasOwn(foodAliases, plain) ? foodAliases[plain] : plain;
+  return labelKey(canonicalIngredient(name));
 }
 
 export function displayName(name: string) {
-  const value = foodKey(name);
+  const value = canonicalIngredient(name).trim();
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 

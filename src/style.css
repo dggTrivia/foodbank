@@ -109,6 +109,19 @@ main { width: 100%; max-width: 1180px; margin-inline: auto; padding: 54px clamp(
 }
 .filters { align-items: center; }
 .filters select { max-width: 230px; }
+.ingredient-filters { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; width: 100%; }
+.ingredient-filters .catalogue-field { flex: 1 1 180px; }
+.catalogue-field { position: relative; display: grid; align-content: start; min-width: 0; gap: 5px; }
+.catalogue-field input { width: 100%; }
+.catalogue-suggestions {
+  position: absolute; inset: calc(100% + 4px) 0 auto; z-index: 3;
+  max-height: min(240px, 34dvh); overflow-y: auto; border-radius: 8px;
+  background: var(--raised); border: 1px solid var(--control-line); box-shadow: 0 8px 20px var(--shadow);
+}
+.catalogue-suggestions [role="option"] { display: grid; gap: 1px; padding: 7px 11px; cursor: pointer; overflow-wrap: anywhere; }
+.catalogue-suggestions [role="option"] + [role="option"] { border-top: 1px solid var(--line); }
+.catalogue-suggestions [role="option"]:hover, .catalogue-suggestions [aria-selected="true"] { background: var(--tint); }
+dialog .catalogue-suggestions { position: static; box-shadow: none; }
 input:not([type=checkbox]), textarea, select {
   border-radius: 8px; border: 1px solid var(--control-line); background: var(--control); padding: 8px 10px; min-height: 42px; min-width: 0;
 }
@@ -136,6 +149,7 @@ label { display: grid; gap: 5px; font-size: .91rem; font-weight: 600; min-width:
 .recipe-info { flex: 1; min-width: 0; }
 .recipe-info p { margin-top: 2px; font-size: .86rem; }
 .tags { margin-top: 6px; gap: 5px; }
+.detail-tags { margin: -10px 0 18px; }
 .tags span, .stock { display: inline-block; background: var(--tag); border-radius: 20px; padding: 2px 8px; color: var(--accent-strong); font-size: .76rem; overflow-wrap: anywhere; }
 .stock.low { background: var(--low-bg); color: var(--low-ink); }
 .stock.medium { background: var(--medium-bg); color: var(--medium-ink); }
@@ -194,7 +208,8 @@ label { display: grid; gap: 5px; font-size: .91rem; font-weight: 600; min-width:
 .shop-add, #quick-grocery { display: flex; align-items: stretch; gap: 8px; }
 .shop-add { margin-bottom: 15px; flex-wrap: wrap; }
 #quick-grocery { flex: 1 1 270px; }
-#quick-grocery input { flex: 1; width: 100%; }
+#quick-grocery .catalogue-field { flex: 1; }
+#quick-grocery input { height: 100%; }
 .trip-summary { display: flex; align-items: end; justify-content: space-between; gap: 12px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--tint); }
 .trip-summary select { width: 100%; max-width: 320px; }
 .trip-summary > div:last-child { text-align: right; font-size: .9rem; }
