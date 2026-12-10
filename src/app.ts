@@ -105,10 +105,11 @@ function render() {
     : page === 'Planner' ? renderPlanner() : page === 'Shopping' ? renderShopping() : renderStaples();
   const nav = pages.map(tab => '<button type="button" data-action="nav" data-page="' + tab.name
     + '" ' + (page === tab.name ? 'aria-current="page"' : '') + '>' + icon(tab.icon) + '<span>' + tab.name + '</span></button>').join('');
+  const accountLabel = html(localPreview ? 'Local preview' : account);
   app.innerHTML = '<a class="skip-link" href="#main">Skip to content</a><div class="layout"><aside class="sidebar">'
     + '<a class="brand" href="./" data-action="home"><span>' + icon('leaf') + '</span>FoodBank</a>'
     + '<nav aria-label="Main">' + nav + '</nav><div class="sidebar-footer"><div class="account">'
-    + icon('shield') + '<span>' + html(localPreview ? 'Local preview' : account) + '</span></div>'
+    + icon('shield') + '<span title="' + accountLabel + '">' + accountLabel + '</span></div>'
     + themePicker() + '<div class="sidebar-actions">' + button('backup', 'Export kitchen', 'quiet')
     + (localPreview ? '' : button('signout', 'Sign out', 'quiet')) + '</div></div></aside><main id="main" tabindex="-1">' + content + '</main></div>';
   updateTimers();
