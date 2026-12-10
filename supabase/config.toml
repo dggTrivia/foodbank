@@ -1,0 +1,9 @@
+project_id = "foodbank"
+
+[auth]
+site_url = "http://127.0.0.1:5173"
+enable_signup = false
+enable_anonymous_sign_ins = false
+
+[functions.import-recipe]
+verify_jwt = false

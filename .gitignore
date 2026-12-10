@@ -1,0 +1,8 @@
+node_modules/
+dist/
+foodbank-????-??-??.json
+.env
+.env.*
+!.env.example
+.supabase/
+supabase/.temp/

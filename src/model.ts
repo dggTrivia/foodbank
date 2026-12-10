@@ -1,0 +1,87 @@
+export type Ingredient = { name: string; amount: number | null; unit: string; note?: string; optional?: boolean; raw?: string };
+export type Step = { text: string; section?: string; minutes?: number; uses?: { ingredient: number; fraction?: number }[] };
+export type Version = {
+  id: string; name: string; servings: number | null;
+  prep: number | null; cook: number | null; total: number | null;
+  ingredients: Ingredient[]; steps: Step[];
+};
+export type CookNote = { date: string; version: string; servings: number | null; note: string };
+export type Recipe = {
+  title: string; source: string; sourceKey: string; tags: string[];
+  favorite: boolean; shortlist: boolean; preferred: string;
+  versions: Version[]; history: CookNote[];
+};
+export type Staple = { name: string; status: 'Low' | 'Medium' | 'Plenty' };
+export type Selection = { recipeId: string; versionId: string; servings: number | null };
+export type Plan = { date: string; selection: Selection; weeklyTry: boolean; note: string };
+export type ShoppingItem = { name: string; quantity: string; sources: string[]; checked: boolean; shopId: string };
+export type ShoppingTrip = { title: string; date: string; selections: Selection[]; finished?: string; created?: string };
+
+export type Data = { recipe: Recipe; staple: Staple; plan: Plan; trip: ShoppingTrip; item: ShoppingItem };
+export type Kind = keyof Data;
+export type Entry<K extends Kind = Kind> = K extends Kind
+  ? { id: string; kind: K; data: Data[K]; revision: number }
+  : never;
+
+export function labelKey(text: string) {
+  return text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function tagsFrom(values: string[]) {
+  const result = new Map<string, string>();
+  for (const value of values) {
+    const tag = value.trim().replace(/\s+/g, ' ');
+    if (tag && !result.has(labelKey(tag))) result.set(labelKey(tag), tag);
+  }
+  return [...result.values()].slice(0, 48);
+}
+
+export function safeLink(value: string) {
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+export function sourceKey(value: string) {
+  const safe = safeLink(value);
+  if (!safe) return '';
+  const url = new URL(safe);
+  url.hash = '';
+  for (const key of [...url.searchParams.keys()]) {
+    if (/^(utm_.+|fbclid|gclid|ref)$/i.test(key)) url.searchParams.delete(key);
+  }
+  url.searchParams.sort();
+  return url.host.replace(/^www\./, '').toLowerCase() + (url.pathname.replace(/\/+$/, '') || '/') + url.search;
+}
+
+export function findVersion(recipe: Recipe, id?: string) {
+  return recipe.versions.find(version => version.id === (id ?? recipe.preferred)) ?? recipe.versions[0];
+}
+
+export function blankVersion(): Version {
+  return { id: crypto.randomUUID(), name: 'Original', servings: null, prep: null, cook: null, total: null, ingredients: [], steps: [] };
+}
+
+export function totalTime(v: Version) {
+  if (v.total !== null) return v.total;
+  return v.prep !== null && v.cook !== null ? v.prep + v.cook : null;
+}
+
+export function dateKey(date = new Date()) {
+  const year = date.getFullYear();
+  return [year, date.getMonth() + 1, date.getDate()].map(n => String(n).padStart(2, '0')).join('-');
+}
+
+export function shiftDate(key: string, days: number) {
+  const date = new Date(key + 'T12:00:00');
+  date.setDate(date.getDate() + days);
+  return dateKey(date);
+}
+
+export function weekOf(key: string) {
+  const weekday = new Date(key + 'T12:00:00').getDay();
+  return shiftDate(key, -((weekday + 6) % 7));
+}

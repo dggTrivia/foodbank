@@ -1,0 +1,1021 @@
+import './style.css';
+import { blankVersion, dateKey, findVersion, labelKey, safeLink, shiftDate, sourceKey, tagsFrom, totalTime, weekOf,
+  type Entry, type Plan, type Recipe, type Selection, type Step, type Version } from './model.ts';
+import { combineNeeds, foodKey, ingredientsEditor, limitingScale, parseAmount, parseIngredient, scaledIngredient, servingScale, showAmount, type Need } from './quantities.ts';
+import { makeRecipe, parseBatch, stepLines } from './imports.ts';
+import { client, draft, localPreview, setupError, Store } from './store.ts';
+import { actions, button, dateField, dateLabel, examples, html, icon, option, sourceAnchor, times, toggle, versionOptions } from './ui.ts';
+
+const app = document.querySelector<HTMLElement>('#app')!;
+const dialog = document.querySelector<HTMLDialogElement>('#editor')!;
+const notice = document.querySelector<HTMLElement>('#notice')!;
+const pages = [
+  { name: 'Recipes', icon: 'book' }, { name: 'Planner', icon: 'calendar' },
+  { name: 'Shopping', icon: 'basket' }, { name: 'Staples', icon: 'jar' },
+] as const;
+type Page = (typeof pages)[number]['name'];
+const filters = ['All recipes', 'To try', 'Made', 'Shortlist', 'Favorites'] as const;
+type Filter = (typeof filters)[number];
+let page: Page = 'Recipes';
+let filter: Filter = 'All recipes';
+let query = '';
+let tag = '';
+let quick = '';
+let recipeId = '';
+let versionId = '';
+let recipeServings: number | null = null;
+let metricMode = true;
+let shopId = '';
+let shopDestination: string | null = null;
+let showFinishedShops = false;
+let boughtOpen = false;
+let mealWeek = weekOf(dateKey());
+let selection = new Map<string, Selection>();
+let cupboards = new Map<string, { enough: boolean; amount: string }>();
+let review = false;
+let store: Store | null = null;
+let account = '';
+let busy = false;
+let noticeTimer = 0;
+let cooking: { entry: Entry<'recipe'>; version: Version; servings: number | null; step: number } | null = null;
+const timers = new Map<string, { end: number; label: string }>();
+let wake: WakeLockSentinel | undefined;
+
+function message(text: string, error = false) {
+  notice.textContent = text;
+  notice.className = error ? 'visible error' : 'visible';
+  window.clearTimeout(noticeTimer);
+  noticeTimer = window.setTimeout(() => { notice.className = ''; }, error ? 6500 : 3200);
+}
+
+function errorText(error: unknown) {
+  return error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error);
+}
+
+function byId<K extends 'recipe' | 'plan' | 'trip' | 'staple' | 'item'>(kind: K, id: string) {
+  return store?.all(kind).find(row => row.id === id);
+}
+
+const text = (data: FormData, name: string) => String(data.get(name) ?? '').trim();
+const number = (data: FormData, name: string) => parseAmount(text(data, name));
+const navigate = (target: Page) => {
+  page = target;
+  recipeId = '';
+  render();
+  window.scrollTo(0, 0);
+};
+
+function header(title: string, description: string, action = '') {
+  return '<header class="page-head"><div><h1>' + html(title) + '</h1><p>' + html(description) + '</p></div>' + action + '</header>';
+}
+
+function empty(title: string, text: string, action = '') {
+  return '<div class="empty"><div class="empty-icon">' + icon('leaf') + '</div><h2>' + html(title)
+    + '</h2><p>' + html(text) + '</p>' + action + '</div>';
+}
+
+function render() {
+  if (!store) return;
+  const content = cooking ? renderCooking() : page === 'Recipes'
+    ? (recipeId ? renderRecipe() : renderRecipes())
+    : page === 'Planner' ? renderPlanner() : page === 'Shopping' ? renderShopping() : renderStaples();
+  const nav = pages.map(tab => '<button type="button" data-action="nav" data-page="' + tab.name
+    + '" ' + (page === tab.name ? 'aria-current="page"' : '') + '>' + icon(tab.icon) + '<span>' + tab.name + '</span></button>').join('');
+  app.innerHTML = '<a class="skip-link" href="#main">Skip to content</a><div class="layout"><aside class="sidebar">'
+    + '<a class="brand" href="./" data-action="home"><span>' + icon('leaf') + '</span>FoodBank</a>'
+    + '<nav aria-label="Main">' + nav + '</nav><div class="sidebar-footer"><div class="account">'
+    + icon('shield') + '<span>' + html(localPreview ? 'Local preview' : account) + '</span></div>'
+    + button('backup', 'Export kitchen', 'quiet') + (localPreview ? '' : button('signout', 'Sign out', 'quiet'))
+    + '</div></aside><main id="main" tabindex="-1">' + content + '</main></div>';
+  updateTimers();
+}
+
+function renderRecipes() {
+  const all = store!.all('recipe');
+  const tagNames = tagsFrom(all.flatMap(row => row.data.tags)).sort((a, b) => a.localeCompare(b));
+  const filterMatch = (recipe: Recipe, view: Filter) => view === 'All recipes' || (view === 'Made' && recipe.history.length > 0)
+    || (view === 'To try' && !recipe.history.length) || (view === 'Favorites' && recipe.favorite)
+    || (view === 'Shortlist' && recipe.shortlist);
+  const rows = all.filter(({ data: recipe }) => {
+    const version = findVersion(recipe);
+    const searchable = [recipe.title, ...recipe.tags, ...version.ingredients.map(i => i.name), ...recipe.history.map(item => item.note)].join(' ');
+    return filterMatch(recipe, filter) && labelKey(searchable).includes(labelKey(query))
+      && (!tag || recipe.tags.includes(tag))
+      && (quick !== 'quick' || (totalTime(version) !== null && totalTime(version)! < 30))
+      && (quick !== 'few' || (version.ingredients.length > 0 && new Set(version.ingredients.filter(i => !i.optional).map(i => foodKey(i.name))).size < 8));
+  }).sort((a, b) => a.data.title.localeCompare(b.data.title));
+  const cards = rows.map(({ id, data }) => {
+    const v = findVersion(data);
+    const meta = [totalTime(v) === null ? '' : totalTime(v) + ' min total', v.servings ? v.servings + ' servings' : '',
+      data.versions.length > 1 ? data.versions.length + ' versions' : ''].filter(Boolean).join(' · ');
+    return '<article class="recipe-row"><div class="recipe-mark">' + icon('book') + '</div><div class="recipe-info">'
+      + '<button type="button" class="text-button recipe-name" data-action="open" ' + actions(id) + '>' + html(data.title) + '</button>'
+      + (meta ? '<p>' + html(meta) + '</p>' : '')
+      + (data.tags.length ? '<div class="tags">' + data.tags.slice(0, 4).map(name => '<span>' + html(name) + '</span>').join('') + '</div>' : '')
+      + '</div><div class="row-actions" ' + actions(id) + '>' + toggle('favorite', 'heart', 'Favorite ' + data.title, data.favorite)
+      + toggle('shortlist', 'bookmark', 'Shortlist ' + data.title, data.shortlist)
+      + button('addshop', icon('basket'), 'icon-button', 'title="Add to shop" aria-label="Add ' + html(data.title) + ' to shop"')
+      + '</div></article>';
+  }).join('');
+  return header('Recipe book', 'Save the dishes you love and the ones you want to try.', button('import', icon('plus') + ' Add recipe', 'primary'))
+    + '<div class="tabs" aria-label="Recipe views">' + filters.map(name => button('filter', html(name), name === filter ? 'selected' : '',
+      'data-filter="' + html(name) + '" aria-pressed="' + (name === filter) + '"')).join('') + '</div>'
+    + '<form id="search" class="filters"><label class="search-field">' + icon('search') + '<input type="search" name="query" placeholder="Search recipes, ingredients or tags" aria-label="Search recipes" value="' + html(query) + '"></label>'
+    + '<select name="tag" aria-label="Recipe tag">' + option('', 'All tags', tag) + tagNames.map(name => option(name, name, tag)).join('') + '</select>'
+    + '<select name="quick" aria-label="Recipe filter">' + option('', 'All times and sizes', quick) + option('quick', 'Under 30 min', quick)
+    + option('few', 'Fewer than 8 ingredients', quick) + '</select><button class="button" type="submit">Apply filters</button></form>'
+    + (selection.size ? '<div class="selection-bar"><strong>' + selection.size + ' selected for shopping</strong>'
+      + button('goto-review', 'Review ingredients ' + icon('chevron'), 'primary') + '</div>' : '')
+    + (cards ? '<div class="recipe-list">' + cards + '</div>'
+      : empty(all.length ? 'No recipes here yet' : 'Your recipe book is empty',
+        all.length ? 'Try another view or search.' : 'Add a recipe from a link, a Codex import, or your own ingredients and steps.',
+        all.length ? button('reset-filters', 'Clear filters') : button('import', 'Add your first recipe', 'primary')
+          + (localPreview ? button('examples', 'Try two examples', 'quiet') : '')));
+}
+
+function renderRecipe() {
+  const row = byId('recipe', recipeId);
+  if (!row) { recipeId = ''; return renderRecipes(); }
+  const recipe = row.data;
+  const v = findVersion(recipe, versionId || undefined);
+  const servings = recipeServings ?? v.servings;
+  const scale = servingScale(v, servings);
+  return '<div class="back-row">' + button('back', icon('back') + ' Recipe book', 'quiet') + '</div>'
+    + header(recipe.title, recipe.history.length ? 'Last made ' + dateLabel(recipe.history[0].date, true) : 'To try',
+      '<div class="row-actions" ' + actions(row.id) + '>' + toggle('favorite', 'heart', 'Favorite', recipe.favorite) + toggle('shortlist', 'bookmark', 'Shortlist', recipe.shortlist) + '</div>')
+    + '<p class="print-version">' + html(v.name + (servings ? ' · ' + servings + ' servings' : '')) + '</p>'
+    + '<div class="recipe-tools"><label>Version <select id="version">' + versionOptions(recipe, v.id) + '</select></label>'
+    + toggle('star-version', 'star', 'Select as preferred version', v.id === recipe.preferred)
+    + button('new-version', 'New version') + button('edit-recipe', 'Edit recipe') + button('print-recipe', 'Print version')
+    + (recipe.versions.length > 1 ? button('compare', 'Compare with original') : '') + '</div>'
+    + times(v) + '<div class="recipe-tools tight"><label>Portions <input id="servings" type="number" min="0.1" max="1000" step="any" value="' + html(servings) + '"'
+    + (v.servings ? '' : ' disabled') + '></label>' + button('units', metricMode ? 'Show original units' : 'Show metric')
+    + button('fit', 'Fit to what I have') + button('plan-recipe', 'Add to planner') + button('addshop', 'Add to shop')
+    + button('start-cook', 'Start cooking', 'primary', v.steps.length ? '' : 'disabled') + '</div>'
+    + '<div class="recipe-detail"><section><h2>Ingredients</h2>'
+    + (v.ingredients.length ? '<ul class="ingredients">' + v.ingredients.map(item => {
+      const result = scaledIngredient(item, scale, metricMode);
+      return '<li><strong>' + html(result.quantity) + '</strong><span>' + html(item.name)
+        + (item.note ? ' <small>' + html(item.note) + '</small>' : '') + (item.optional ? ' <small>Optional</small>' : '') + '</span></li>';
+    }).join('') + '</ul>' : '<p>Ingredients haven’t been added yet.</p>')
+    + '</section><section><h2>Steps</h2>'
+    + (v.steps.length ? renderSteps(v) : '<p>Add the source directions or a reviewed Codex draft.</p>')
+    + '<div class="row-actions">' + button('made', 'Made it') + sourceAnchor(recipe.source) + '</div>'
+    + (recipe.history.length ? '<h2 class="minor-head">Cooking notes</h2>' + recipe.history.slice(0, 5).map(log =>
+      '<p class="history"><strong>' + html(dateLabel(log.date) + ' · ' + log.version) + '</strong>' + (log.note ? '<br>' + html(log.note) : '') + '</p>').join('') : '')
+    + '</section></div>';
+}
+
+function renderPlanner() {
+  const end = shiftDate(mealWeek, 6);
+  const week = store!.all('plan').filter(row => row.data.date >= mealWeek && row.data.date <= end)
+    .sort((a, b) => a.data.date.localeCompare(b.data.date));
+  const pick = week.find(row => row.data.weeklyTry);
+  const name = (plan: Plan) => byId('recipe', plan.selection.recipeId)?.data.title ?? 'Saved recipe unavailable';
+  const days = Array.from({ length: 7 }, (_, index) => shiftDate(mealWeek, index));
+  return header('Meal planner', 'Pick when to cook your recipes and choose one new dish for the week.',
+    button('plan-recipe', icon('plus') + ' Plan a dish', 'primary'))
+    + '<div class="week-tools"><div class="row-actions">'
+    + button('previous-week', icon('back'), 'icon-button', 'aria-label="Previous week"')
+    + '<strong>' + html(dateLabel(mealWeek) + ' – ' + dateLabel(end)) + '</strong>'
+    + button('next-week', icon('chevron'), 'icon-button', 'aria-label="Next week"') + button('this-week', 'This week')
+    + '</div>' + button('shop-week', 'Shop this week', '', week.length ? '' : 'disabled') + '</div>'
+    + (pick ? '<div class="weekly-pick">' + icon('star', true) + '<div><strong>New dish this week</strong><p>' + html(name(pick.data))
+      + ' · ' + html(dateLabel(pick.data.date, true)) + '</p></div></div>' : '')
+    + '<div class="planner-days">' + days.map(date => '<section class="planner-day"><div class="day-head"><h2>'
+      + html(dateLabel(date, true)) + (date === dateKey() ? ' <small>Today</small>' : '') + '</h2>'
+      + button('plan-recipe', icon('plus'), 'icon-button', 'data-date="' + date + '" aria-label="Plan a dish for ' + html(dateLabel(date, true)) + '"') + '</div>'
+      + week.filter(row => row.data.date === date).map(row => {
+        const item = row.data;
+        const recipe = byId('recipe', item.selection.recipeId);
+        const version = recipe ? findVersion(recipe.data, item.selection.versionId).name : '';
+        return '<div class="planned" ' + actions(row.id) + '><div><strong>' + html(name(item)) + '</strong><p>'
+          + html([version, item.selection.servings ? item.selection.servings + ' portions' : '', item.note].filter(Boolean).join(' · '))
+          + '</p></div>' + button('edit-plan', 'Edit', 'quiet') + '</div>';
+      }).join('') + '</section>').join('') + '</div>';
+}
+
+function shoppingNeeds(selections = [...selection.values()]) {
+  return combineNeeds(selections.flatMap(selected => {
+    const recipe = byId('recipe', selected.recipeId);
+    if (!recipe) return [];
+    const v = findVersion(recipe.data, selected.versionId);
+    return [{ version: v, scale: servingScale(v, selected.servings), source: recipe.data.title + (v.name === 'Original' ? '' : ' · ' + v.name) }];
+  }));
+}
+
+function renderShopping() {
+  const trips = store!.all('trip').sort((a, b) => (b.data.created ?? b.data.date).localeCompare(a.data.created ?? a.data.date));
+  const active = trips.filter(trip => !trip.data.finished);
+  const finished = trips.filter(trip => trip.data.finished);
+  const available = showFinishedShops ? finished : active;
+  const selected = available.find(trip => trip.id === shopId) ?? available[0];
+  shopId = selected?.id ?? '';
+  if (review && selection.size) {
+    const cards = [...selection].map(([key, selected]) => {
+      const recipe = byId('recipe', selected.recipeId);
+      if (!recipe) return '';
+      const version = findVersion(recipe.data, selected.versionId);
+      return '<div class="shop-selection" ' + actions(key) + '><strong>' + html(recipe.data.title) + '</strong>'
+        + '<label>Version<select data-change="selection-version">' + versionOptions(recipe.data, version.id) + '</select></label>'
+        + '<label>Portions<input data-change="selection-servings" type="number" min="0.1" max="1000" step="any" value="'
+        + html(selected.servings ?? version.servings) + '"' + (version.servings ? '' : ' disabled') + '></label>'
+        + button('remove-selection', icon('x'), 'icon-button', 'aria-label="Remove selected recipe"') + '</div>';
+    }).join('');
+    const ingredients = shoppingNeeds();
+    const destination = shoppingDestination();
+    return header('Review ingredients', 'Choose portions and check what you already have.', button('choose-recipes', 'Change recipes'))
+      + '<div class="review-destination"><label>Add to<select id="shop-destination">'
+      + active.map(trip => option(trip.id, trip.data.title + ' · ' + dateLabel(trip.data.date), destination?.id)).join('')
+      + option('', 'New shopping list', destination?.id ?? '') + '</select></label></div>'
+      + '<div class="shop-selections">' + cards + '</div>'
+      + '<section class="review"><h2>Check the cupboard</h2>'
+      + (ingredients.length ? ingredients.map(renderNeed).join('') : '<p>These recipes have no ingredients to add yet.</p>')
+      + '</section><div class="selection-bar shop-review-actions"><strong id="buy-count">' + buyCount() + '</strong>'
+      + button('cancel-review', 'Back to shopping') + button('confirm-shop', destination ? 'Add to list' : 'Create shopping list', 'primary') + '</div>';
+  }
+  const items = selected ? store!.all('item').filter(row => row.data.shopId === selected.id) : [];
+  items.sort((a, b) => a.data.name.localeCompare(b.data.name));
+  const pending = items.filter(row => !row.data.checked);
+  const bought = items.filter(row => row.data.checked);
+  const locked = !!selected?.data.finished;
+  const displayItems = (rows: Entry<'item'>[]) => '<ul class="shopping-items">' + rows.map(row => '<li class="' + (row.data.checked ? 'checked' : '')
+    + '" ' + actions(row.id) + '><label><input type="checkbox" data-change="grocery-checked" ' + (row.data.checked ? 'checked ' : '')
+    + (locked ? 'disabled' : '') + '><span><strong>' + html(row.data.name) + '</strong>'
+    + (row.data.sources.length ? '<small>' + html(row.data.sources.join(' · ')) + '</small>' : '') + '</span></label>'
+    + '<span class="grocery-qty">' + html(row.data.quantity) + '</span>'
+    + (locked ? '' : button('edit-item', icon('edit'), 'icon-button', 'aria-label="Edit ' + html(row.data.name) + '"')) + '</li>').join('') + '</ul>';
+  return '<div class="shopping-screen">' + header('Shopping list', '', button('new-trip', 'New list'))
+    + '<div class="tabs" aria-label="Shopping list status">' + button('active-shops', 'Active' + (active.length ? ' (' + active.length + ')' : ''), showFinishedShops ? '' : 'selected', 'aria-pressed="' + !showFinishedShops + '"')
+    + button('finished-shops', 'Finished' + (finished.length ? ' (' + finished.length + ')' : ''), showFinishedShops ? 'selected' : '', 'aria-pressed="' + showFinishedShops + '"') + '</div>'
+    + (selection.size && !showFinishedShops ? '<div class="selection-bar"><strong>' + selection.size + ' recipes selected</strong>' + button('goto-review', 'Review ingredients') + '</div>' : '')
+    + (!showFinishedShops ? '<div class="shop-add"><form id="quick-grocery"><label class="sr-only" for="grocery-name">Grocery item</label>'
+      + '<input id="grocery-name" name="name" placeholder="Add a grocery item" required maxlength="120" autocomplete="off"><button type="submit" class="button primary">Add item</button></form>'
+      + button('choose-recipes', icon('book') + ' Add recipes', 'shop-recipe-button') + '</div>' : '')
+    + (selected ? '<section class="trip-summary"><div><label>List<select id="trip-picker">'
+      + available.map(trip => option(trip.id, trip.data.title + ' · ' + dateLabel(trip.data.date), selected.id)).join('')
+      + '</select></label></div><div><strong>' + (locked ? 'Finished ' + dateLabel(selected.data.finished!) : pending.length + ' left to buy')
+      + '</strong><p>' + bought.length + ' of ' + items.length + ' picked up</p></div></section>'
+      + (pending.length ? '<h2 class="shop-section-title">' + (locked ? 'Left on the list' : 'To buy') + '</h2>' + displayItems(pending)
+        : !locked ? '<p class="shop-clear">' + (items.length ? 'Everything is checked off.' : 'This list is empty. Add groceries or recipes above.') + '</p>' : '')
+      + (bought.length ? '<details class="bought-list"' + (boughtOpen || locked ? ' open' : '') + '><summary>Picked up (' + bought.length + ')</summary>' + displayItems(bought) + '</details>' : '')
+      + '<div class="shop-finish">' + (locked ? button('reopen-shop', 'Reopen list', 'primary')
+        : button('finish-shop', 'Finish shopping', pending.length ? '' : 'primary')) + '</div>'
+      : empty(showFinishedShops ? 'No finished lists yet' : 'Start a shopping list',
+        showFinishedShops ? 'Finished lists are saved here so you can look back or reopen them.' : 'Add your first grocery above, or choose recipes to make a combined list.')) + '</div>';
+}
+
+function renderNeed(need: Need) {
+  const staple = store!.all('staple').find(row => foodKey(row.data.name) === foodKey(need.name));
+  const have = cupboards.get(need.key) ?? { enough: false, amount: '' };
+  return '<div class="need" data-key="' + html(need.key) + '"><div><strong>' + html(need.name)
+    + (need.measure ? ' <span>' + html(showAmount(need.measure.amount, need.measure.unit, need.measure.approximate)) + '</span>' : '')
+    + '</strong><small>' + html(need.sources.join(' · ')) + '</small><small class="to-buy" data-buy>' + html(buyLabel(need)) + '</small>'
+    + (staple ? '<span class="stock ' + staple.data.status.toLowerCase() + '">' + staple.data.status + ' in staples</span>' : '')
+    + '</div><label class="checkline"><input data-change="enough" type="checkbox" ' + (have.enough ? 'checked' : '') + '> Have enough</label>'
+    + (need.measure ? '<label>On hand ' + html(need.measure.unit ? '(' + need.measure.unit + ')' : '') + '<input data-change="onhand" type="number" min="0" step="any" value="'
+      + html(have.amount) + '"' + (have.enough ? ' disabled' : '') + '></label>' : '') + '</div>';
+}
+
+function remainingAmount(need: Need) {
+  const have = cupboards.get(need.key);
+  if (have?.enough) return 0;
+  return need.measure ? Math.max(0, need.measure.amount - (parseAmount(have?.amount ?? '') ?? 0)) : null;
+}
+
+function buyCount() {
+  const count = shoppingNeeds().filter(need => remainingAmount(need) !== 0).length;
+  return count + (count === 1 ? ' ingredient to buy' : ' ingredients to buy');
+}
+
+function buyLabel(need: Need) {
+  const amount = remainingAmount(need);
+  if (amount === 0) return 'Covered';
+  return need.measure && amount !== null ? 'Buy ' + showAmount(amount, need.measure.unit, need.measure.approximate) : 'Add to list';
+}
+
+function shoppingDestination() {
+  if (shopDestination === '') return undefined;
+  const chosen = byId('trip', shopDestination ?? shopId);
+  if (chosen && !chosen.data.finished) return chosen;
+  return store!.all('trip').filter(trip => !trip.data.finished)
+    .sort((a, b) => (b.data.created ?? b.data.date).localeCompare(a.data.created ?? a.data.date))[0];
+}
+
+function newShoppingTrip(title: string, picks: Selection[] = []) {
+  return draft('trip', { title, date: dateKey(), created: new Date().toISOString(), selections: picks });
+}
+
+function renderStaples() {
+  const staples = store!.all('staple').sort((a, b) => a.data.name.localeCompare(b.data.name));
+  return header('Staples', 'Keep a rough count of spices, oils, and other things you usually have.',
+    button('add-staple', icon('plus') + ' Add staple', 'primary'))
+    + (staples.length ? '<ul class="shopping-items">' + staples.map(row => '<li ' + actions(row.id) + '><strong>'
+      + html(row.data.name) + '</strong><div class="row-actions"><select data-change="stock" aria-label="Stock for ' + html(row.data.name) + '">'
+      + ['Low', 'Medium', 'Plenty'].map(status => option(status, status, row.data.status)).join('') + '</select>'
+      + button('remove-staple', icon('x'), 'icon-button', 'aria-label="Remove ' + html(row.data.name) + '"') + '</div></li>').join('') + '</ul>'
+      : empty('What’s usually in your cupboard?', 'Add things like olive oil, rice, or cumin. Pick Low, Medium, or Plenty.'));
+}
+
+function renderSteps(version: Version) {
+  return '<ol class="steps">' + version.steps.map((step, index) => '<li>'
+    + (step.section && step.section !== version.steps[index - 1]?.section ? '<strong class="step-section">' + html(step.section) + '</strong>' : '')
+    + html(step.text) + '</li>').join('') + '</ol>';
+}
+
+function renderCooking() {
+  const state = cooking!;
+  const step = state.version.steps[state.step];
+  const scale = servingScale(state.version, state.servings);
+  const uses = step.uses?.filter(use => !!state.version.ingredients[use.ingredient]) ?? [];
+  return '<div class="back-row">' + button('stop-cook', icon('back') + ' Back to recipe', 'quiet') + '</div>'
+    + header(state.entry.data.title, state.version.name + (state.servings ? ' · ' + state.servings + ' portions' : ''))
+    + '<section class="cooking"><div class="cook-progress"><strong>Step ' + (state.step + 1) + ' of ' + state.version.steps.length + '</strong>'
+    + '<label><span class="sr-only">Go to step</span><select id="cook-step">' + state.version.steps.map((_, index) => option(String(index), 'Step ' + (index + 1), String(state.step))).join('') + '</select></label></div>'
+    + (step.section ? '<h2 class="step-section">' + html(step.section) + '</h2>' : '')
+    + '<p class="cook-instruction">' + html(step.text) + '</p>'
+    + (uses.length ? '<ul class="ingredients">' + uses.map(use => {
+      const item = state.version.ingredients[use.ingredient];
+      return '<li><strong>' + html(scaledIngredient(item, scale * (use.fraction ?? 1), metricMode).quantity) + '</strong><span>' + html(item.name) + '</span></li>';
+    }).join('') + '</ul>' : '')
+    + (step.minutes ? button('start-timer', icon('clock') + ' Start ' + step.minutes + ' min timer') : '')
+    + '<div class="cook-controls">' + button('previous-step', 'Previous', '', state.step === 0 ? 'disabled' : '')
+    + (state.step + 1 === state.version.steps.length ? button('made', 'Made it', 'primary') : button('next-step', 'Next step ' + icon('chevron'), 'primary')) + '</div>'
+    + '</section><details class="cook-ingredients"><summary>All ingredients for this version</summary><ul class="ingredients">'
+    + state.version.ingredients.map(item => '<li><strong>' + html(scaledIngredient(item, scale, metricMode).quantity)
+      + '</strong><span>' + html(item.name) + '</span></li>').join('') + '</ul></details><div id="timers" class="timers"></div>';
+}
+
+function updateTimers() {
+  const host = document.querySelector('#timers');
+  for (const [id, timer] of timers) {
+    if (timer.end <= Date.now()) {
+      message(timer.label + ' is done.');
+      timers.delete(id);
+    }
+  }
+  if (!host) return;
+  host.innerHTML = [...timers].map(([id, timer]) => {
+    const seconds = Math.max(0, Math.ceil((timer.end - Date.now()) / 1000));
+    return '<div ' + actions(id) + '><span>' + html(timer.label) + '</span><strong>'
+      + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + '</strong>'
+      + button('stop-timer', 'Stop', 'quiet') + '</div>';
+  }).join('');
+}
+
+type EditorSubmit = (data: FormData, form: HTMLFormElement) => unknown | Promise<unknown>;
+let editorSubmit: EditorSubmit | null = null;
+function editor(title: string, body: string, submit: string, onSubmit: EditorSubmit) {
+  const alreadyOpen = dialog.open;
+  editorSubmit = onSubmit;
+  dialog.setAttribute('aria-labelledby', 'editor-title');
+  dialog.innerHTML = '<form><header><h2 id="editor-title">' + html(title) + '</h2>'
+    + button('close-dialog', icon('x'), 'icon-button', 'aria-label="Close"') + '</header><div class="dialog-body">'
+    + body + '<p class="form-error" role="alert"></p></div><footer>'
+    + button('close-dialog', 'Cancel') + '<button type="submit" class="button primary">' + html(submit) + '</button></footer></form>';
+  if (!alreadyOpen) dialog.showModal();
+  else dialog.querySelector<HTMLElement>('input, select, textarea, button')?.focus();
+}
+
+function recipeForm(entry?: Entry<'recipe'>, copyVersion = false, initial?: Recipe) {
+  const recipe = entry?.data ?? initial;
+  const base = recipe ? findVersion(recipe, versionId || undefined) : blankVersion();
+  const v = copyVersion ? { ...base, id: crypto.randomUUID(), name: '' } : base;
+  const general = !copyVersion
+    ? '<label>Recipe name<input required name="title" maxlength="180" value="' + html(recipe?.title) + '"></label>'
+      + '<label>Source link<input type="url" name="source" value="' + html(recipe?.source) + '"></label>'
+      + '<label>Tags<input name="tags" value="' + html(recipe?.tags.join(', ')) + '" placeholder="Pasta, one pot, serve hot"></label>'
+    : '';
+  const versionInput = copyVersion || (entry && base.id !== recipe?.versions[0].id)
+    ? '<label>Version name<input required name="version" maxlength="60" value="' + html(v.name) + '" placeholder="Extra garlic"></label>' : '';
+  editor(copyVersion ? 'New recipe version' : entry ? 'Edit recipe' : 'Write a recipe',
+    general + versionInput
+    + '<div class="form-grid">' + [['servings', 'Servings', v.servings], ['prep', 'Prep minutes', v.prep], ['cook', 'Cook minutes', v.cook], ['total', 'Total minutes', v.total]].map(([key, label, value]) =>
+      '<label>' + label + '<input type="number" min="' + (key === 'servings' ? '0.1' : '0') + '" step="any" name="' + key + '" value="' + html(value) + '"></label>').join('') + '</div>'
+    + '<label>Ingredients <small>One per line, for example 200 g flour.</small><textarea name="ingredients" rows="6">' + html(ingredientsEditor(v.ingredients)) + '</textarea></label>'
+    + '<label>Steps <small>One step per line.</small><textarea name="steps" rows="6">' + html(v.steps.map(step => step.text).join('\n')) + '</textarea></label>',
+    'Save recipe', async data => {
+      const lines = text(data, 'ingredients').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      const items = lines.map((line, i) => line === ingredientsEditor([v.ingredients[i] ?? { name: '', amount: null, unit: '' }])
+        && v.ingredients[i] ? v.ingredients[i] : parseIngredient(line));
+      const oldLines = v.ingredients.map(item => ingredientsEditor([item]));
+      const newIndexes = oldLines.map((line, index) => {
+        if (line === lines[index]) return index;
+        const exact = lines.indexOf(line);
+        if (exact >= 0 && exact === lines.lastIndexOf(line) && oldLines.indexOf(line) === oldLines.lastIndexOf(line)) return exact;
+        const key = foodKey(v.ingredients[index].name);
+        const matches = items.flatMap((item, next) => foodKey(item.name) === key ? [next] : []);
+        return matches.length === 1 && v.ingredients.filter(item => foodKey(item.name) === key).length === 1 ? matches[0] : undefined;
+      });
+      const newSteps = text(data, 'steps').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      const steps = newSteps.flatMap((line, index): Version['steps'] => {
+        const matching = v.steps.filter(step => step.text === line);
+        const old = v.steps[index]?.text === line ? v.steps[index] : matching.length === 1 ? matching[0] : undefined;
+        if (!old) {
+          const section = v.steps.length === newSteps.length ? v.steps[index]?.section : undefined;
+          return stepLines(line).map(step => ({ ...step, section }));
+        }
+        const uses = old.uses?.flatMap(use => {
+          const ingredient = newIndexes[use.ingredient];
+          return ingredient === undefined ? [] : [{ ...use, ingredient }];
+        });
+        return [{ ...old, uses: uses?.length ? uses : undefined }];
+      }).slice(0, 130);
+      const updated: Version = { ...v, name: text(data, 'version') || v.name,
+        servings: number(data, 'servings'), prep: number(data, 'prep'), cook: number(data, 'cook'), total: number(data, 'total'),
+        ingredients: items, steps };
+      if (!updated.name.trim()) throw new Error('Give this version a name.');
+      if (recipe?.versions.some(item => item.id !== updated.id && labelKey(item.name) === labelKey(updated.name))) {
+        throw new Error('A version with that name already exists.');
+      }
+      const source = copyVersion ? recipe!.source : safeLink(text(data, 'source'));
+      if (!copyVersion && text(data, 'source') && !source) throw new Error('Enter a valid web address.');
+      const key = sourceKey(source);
+      if (key && store!.all('recipe').some(item => item.id !== entry?.id && item.data.sourceKey === key)) {
+        throw new Error('This link already belongs to a saved recipe.');
+      }
+      const next: Recipe = { title: copyVersion ? recipe!.title : text(data, 'title'), source, sourceKey: key,
+        tags: copyVersion ? recipe!.tags : tagsFrom(text(data, 'tags').split(',')), preferred: recipe?.preferred ?? updated.id,
+        favorite: recipe?.favorite ?? false, shortlist: recipe?.shortlist ?? false, history: recipe?.history ?? [],
+        versions: recipe ? (copyVersion ? [...recipe.versions, updated] : recipe.versions.map(item => item.id === v.id ? updated : item)) : [updated] };
+      if (!next.title) throw new Error('Give this recipe a title.');
+      const result = entry ? { ...entry, data: next } : draft('recipe', next);
+      await (entry ? store!.update(result) : store!.insert([result]));
+      openRecipe(result.id, updated.id);
+      message(copyVersion ? 'Version saved.' : 'Recipe saved.');
+    });
+}
+
+function importEditor() {
+  editor('Add recipe', '<label>Recipe link<input name="link" type="url" placeholder="https://…"></label>'
+    + '<label>Codex import <small>Paste a JSON recipe or batch with tags.</small><textarea name="batch" rows="5" spellcheck="false"></textarea></label>'
+    + '<label>Or upload a Codex JSON file<input type="file" name="file" accept=".json,application/json"></label>'
+    + '<div class="row-actions">' + button('write-recipe', 'Write a recipe') + button('save-link', 'Save link manually') + '</div>',
+  'Review import', async data => {
+    const pasted = text(data, 'batch');
+    const file = data.get('file') as File | null;
+    if (pasted && file?.size) throw new Error('Choose either pasted JSON or a JSON file.');
+    if (file && file.size > 800_000) throw new Error('Split this import into smaller batches.');
+    const batch = pasted || (file?.size ? await file.text() : '');
+    const link = text(data, 'link');
+    if (batch && link) throw new Error('Paste either a recipe link or a Codex batch.');
+    if (!batch && !link) throw new Error('Paste a link or a Codex batch, or write a recipe.');
+    if (batch) {
+      try { importPreview(parseBatch(batch)); } catch (error) {
+        throw error instanceof SyntaxError ? new Error('That JSON could not be read. Paste the complete Codex batch.') : error;
+      }
+      return false;
+    }
+    if (!client) throw new Error('Link extraction uses the hosted importer. Here you can paste a Codex batch or save the link manually.');
+    const safe = safeLink(link);
+    if (!safe || !safe.startsWith('https://')) throw new Error('Use a public HTTPS recipe link.');
+    const existing = store!.all('recipe').find(item => item.data.sourceKey === sourceKey(safe));
+    if (existing) {
+      openRecipe(existing.id);
+      message('You’ve already saved this recipe.');
+      return;
+    }
+    const { data: result, error } = await client.functions.invoke('import-recipe', { body: { url: safe } });
+    if (error) {
+      const response = 'context' in error ? error.context : null;
+      const detail = response instanceof Response ? await response.json().catch(() => null) : null;
+      throw new Error(detail?.message ?? 'The recipe site could not be imported. Save the link manually or paste a Codex batch.');
+    }
+    importPreview([makeRecipe(result.recipe, result.source)]);
+    return false;
+  });
+}
+
+function importPreview(incoming: Recipe[]) {
+  const saved = new Set(store!.all('recipe').map(row => row.data.sourceKey).filter(Boolean));
+  const seen = new Set<string>();
+  const rows = incoming.map((recipe, index) => {
+    const duplicate = saved.has(recipe.sourceKey) ? 'Link already saved' : seen.has(recipe.sourceKey) ? 'Repeated link in this batch' : '';
+    if (recipe.sourceKey) seen.add(recipe.sourceKey);
+    return { index, recipe, duplicate };
+  });
+  editor('Review recipe import', rows.map(({ recipe, index, duplicate }) => {
+    const v = findVersion(recipe);
+    return '<section class="import-preview"><label class="checkline"><input type="checkbox" name="include" value="' + index + '" '
+      + (duplicate ? 'disabled' : 'checked') + '><strong>' + html(recipe.title) + '</strong>' + (duplicate ? ' · ' + duplicate : '') + '</label>'
+      + '<p>' + html([v.servings ? v.servings + ' servings' : 'Servings need review', v.ingredients.length + ' ingredients', v.steps.length + ' steps'].join(' · ')) + '</p>'
+      + '<p>' + html(recipe.tags.join(' · ')) + '</p>'
+      + '<details><summary>Review ingredients and steps</summary><ul>' + v.ingredients.map(item => {
+        const original = scaledIngredient(item, 1, false).quantity;
+        const converted = scaledIngredient(item, 1, true).quantity;
+        const note = item.amount === null ? ' · Check amount' : original === converted ? '' : ' → ' + html(converted);
+        return '<li>' + html(item.raw || [original, item.name].filter(Boolean).join(' ')) + note + '</li>';
+      }).join('') + '</ul>' + renderSteps(v) + '</details></section>';
+  }).join(''), 'Save selected', async data => {
+    const entries = rows.filter(row => !row.duplicate && data.getAll('include').includes(String(row.index))).map(row => draft('recipe', row.recipe));
+    if (!entries.length) throw new Error('Choose at least one new recipe.');
+    await store!.insert(entries);
+    if (entries.length === 1) openRecipe(entries[0].id);
+    else { filter = 'To try'; navigate('Recipes'); }
+    message(entries.length === 1 ? 'Recipe imported.' : entries.length + ' recipes imported.');
+  });
+}
+
+function openRecipe(id: string, version = '') {
+  const entry = byId('recipe', id);
+  if (!entry) return;
+  page = 'Recipes';
+  recipeId = id;
+  versionId = version || entry.data.preferred;
+  recipeServings = findVersion(entry.data, versionId).servings;
+  render();
+  window.scrollTo(0, 0);
+}
+
+function chooseRecipes() {
+  const recipes = store!.all('recipe').slice().sort((a, b) => a.data.title.localeCompare(b.data.title));
+  if (!recipes.length) { importEditor(); return; }
+  editor('Choose recipes for this shop', '<div class="choice-list">' + recipes.map(recipe =>
+    '<label class="checkline"><input type="checkbox" name="recipe" value="' + html(recipe.id) + '"'
+    + ([...selection.values()].some(item => item.recipeId === recipe.id) ? ' checked' : '') + '>' + html(recipe.data.title) + '</label>').join('') + '</div>',
+    'Review ingredients', data => {
+      const picked = new Set(data.getAll('recipe'));
+      if (!picked.size) throw new Error('Select at least one recipe.');
+      for (const [id, value] of selection) if (!picked.has(value.recipeId)) selection.delete(id);
+      for (const recipe of recipes) if (picked.has(recipe.id) && ![...selection.values()].some(item => item.recipeId === recipe.id)) {
+        const v = findVersion(recipe.data);
+        selection.set(recipe.id, { recipeId: recipe.id, versionId: v.id, servings: v.servings });
+      }
+      review = true;
+      navigate('Shopping');
+    });
+}
+
+function selectFields(form: HTMLFormElement, selected?: Selection) {
+  const choice = form.elements.namedItem('recipe') as HTMLSelectElement;
+  const versions = form.elements.namedItem('version') as HTMLSelectElement;
+  const servings = form.elements.namedItem('servings') as HTMLInputElement;
+  const recipe = byId('recipe', choice.value);
+  if (!recipe) return;
+  const version = findVersion(recipe.data, selected?.versionId);
+  versions.innerHTML = versionOptions(recipe.data, version.id);
+  servings.value = String(selected?.servings ?? version.servings ?? '');
+  servings.disabled = !version.servings;
+}
+
+function planEditor(entry?: Entry<'plan'>, date?: string) {
+  const recipes = store!.all('recipe').slice().sort((a, b) => a.data.title.localeCompare(b.data.title));
+  if (!recipes.length) { importEditor(); return; }
+  const base = entry?.data;
+  const picked = base?.selection ?? (recipeId
+    ? { recipeId, versionId, servings: recipeServings }
+    : { recipeId: recipes[0].id, versionId: recipes[0].data.preferred, servings: null });
+  const defaultDate = base?.date || date || dateKey();
+  editor(entry ? 'Edit planned dish' : 'Plan a dish', dateField(defaultDate)
+    + '<label>Recipe<select name="recipe" data-change="plan-recipe-choice">' + recipes.map(row => option(row.id, row.data.title, picked.recipeId)).join('') + '</select></label>'
+    + '<div class="form-grid"><label>Version<select name="version" data-change="plan-version"></select></label>'
+    + '<label>Portions<input type="number" min="0.1" max="1000" step="any" name="servings"></label></div>'
+    + '<label>Prep note<input name="note" maxlength="200" placeholder="Marinate the evening before" value="' + html(base?.note) + '"></label>'
+    + '<label class="checkline"><input type="checkbox" name="weeklyTry"' + (base?.weeklyTry ? ' checked' : '') + '> New dish to try this week</label>'
+    + (entry ? button('delete-plan', 'Remove from planner', 'quiet', actions(entry.id)) : ''), 'Save to planner', async data => {
+      const value: Plan = { date: text(data, 'date'), selection: { recipeId: text(data, 'recipe'), versionId: text(data, 'version'), servings: number(data, 'servings') },
+        weeklyTry: data.has('weeklyTry'), note: text(data, 'note') };
+      const week = weekOf(value.date);
+      if (value.weeklyTry && store!.all('plan').some(row => row.id !== entry?.id && row.data.weeklyTry && weekOf(row.data.date) === week)) {
+        throw new Error('This week already has a new dish. Edit the current pick to clear it first.');
+      }
+      if (entry) await store!.update({ ...entry, data: value });
+      else await store!.insert([draft('plan', value)]);
+      mealWeek = week;
+      navigate('Planner');
+      message('Saved to your planner.');
+    });
+  selectFields(dialog.querySelector('form')!, picked);
+}
+
+function signInScreen(reason = '') {
+  store = null;
+  app.innerHTML = '<main class="auth-screen"><a class="brand" href="./"><span>' + icon('leaf') + '</span>FoodBank</a>'
+    + '<section class="auth-panel"><div class="empty-icon">' + icon('shield') + '</div><h1>Sign in to your kitchen</h1>'
+    + (setupError ? '<p>The hosted kitchen needs its Supabase connection before sign-in is available.</p>'
+      : '<p>Use your FoodBank account to open your recipes and shopping lists.</p><form id="signin"><label>Email<input name="email" type="email" autocomplete="username" required></label>'
+        + '<label>Password<input name="password" type="password" autocomplete="current-password" required></label>'
+        + '<button type="submit" class="button primary">Sign in</button></form>')
+    + '<p class="form-error" id="auth-error" role="alert">' + html(reason) + '</p></section></main>';
+}
+
+async function start() {
+  if (setupError) { signInScreen(); return; }
+  if (localPreview) {
+    store = new Store(null, null);
+  } else if (client) {
+    const { data: { session }, error } = await client.auth.getSession();
+    if (error || !session) { signInScreen(error?.message); return; }
+    const { data: { user }, error: userError } = await client.auth.getUser();
+    if (userError || !user) { signInScreen('Your session expired. Sign in again.'); return; }
+    account = user.email ?? 'Private account';
+    store = new Store(client, user.id);
+  }
+  try {
+    await store?.load();
+    render();
+  } catch (error) { signInScreen(errorText(error)); }
+}
+
+function saveFoodLog(row: Entry<'recipe'>, version: Version, servings: number | null) {
+  editor('Made it', '<p>' + html(row.data.title + ' · ' + version.name) + '</p>' + dateField()
+    + '<label>Notes for next time<textarea rows="4" name="note" maxlength="2500" placeholder="How did it turn out?"></textarea></label>', 'Save cooking note', async data => {
+      const latest = byId('recipe', row.id) ?? row;
+      await store!.update({ ...latest, data: { ...latest.data, history: [
+        { date: text(data, 'date'), version: version.name, servings, note: text(data, 'note') }, ...latest.data.history,
+      ].sort((a, b) => b.date.localeCompare(a.date)) } });
+      stopCooking();
+      render();
+      message('Added to Made.');
+    });
+}
+
+function stopCooking() {
+  cooking = null;
+  if (wake) void wake.release();
+  wake = undefined;
+}
+
+function fitRecipe(version: Version) {
+  const needs = combineNeeds([{ source: '', version, scale: 1 }]).filter(row => row.measure && row.measure.amount > 0);
+  if (!version.servings || !needs.length) { message('Add the recipe’s usual portions and measured ingredients first.', true); return; }
+  const inputs = needs.map((need, i) => '<label>' + html(need.name) + '<small>Original recipe uses '
+    + html(showAmount(need.measure!.amount, need.measure!.unit)) + '</small><input type="number" min="0" step="any" name="have-'
+    + i + '" placeholder="Amount on hand' + (need.measure!.unit ? ' in ' + html(need.measure!.unit) : '') + '"></label>').join('');
+  editor('Fit to what I have', '<p>Enter amounts only for the ingredients you’re checking.</p><div class="form-grid">' + inputs + '</div>',
+    'Scale recipe', data => {
+      const available: Record<string, number> = {};
+      needs.forEach((row, i) => {
+        const amount = number(data, 'have-' + i);
+        if (amount !== null) available[row.key] = amount;
+      });
+      const limit = limitingScale(needs, available);
+      if (!limit) throw new Error('Enter at least one amount.');
+      if (!limit.scale) throw new Error(limit.ingredient + ' is needed. Add the shortage to shopping or use a version with a substitution.');
+      recipeServings = version.servings! * limit.scale;
+      render();
+      message('Scaled to ' + showAmount(recipeServings) + ' portions · limited by ' + limit.ingredient + '.');
+    });
+}
+
+async function confirmShopping() {
+  const destination = shoppingDestination();
+  const trip = destination ?? newShoppingTrip('Recipe shop', [...selection.values()]);
+  const rows = shoppingNeeds().flatMap(need => {
+    const amount = remainingAmount(need);
+    if (amount !== null && amount <= 1e-9) return [];
+    return [draft('item', { name: need.name, quantity: amount === null ? ''
+      : showAmount(amount, need.measure!.unit, need.measure!.approximate), sources: need.sources, checked: false, shopId: trip.id })];
+  });
+  if (!destination || rows.length) await store!.insert(destination ? rows : [trip, ...rows]);
+  selection.clear();
+  cupboards.clear();
+  review = false;
+  shopDestination = null;
+  showFinishedShops = false;
+  shopId = trip.id;
+  navigate('Shopping');
+  message(rows.length ? (destination ? 'Ingredients added to ' + trip.data.title + '.' : 'Shopping list created.') : 'You already have everything for these recipes.');
+}
+
+function refreshNeeds() {
+  const host = app.querySelector('.review');
+  if (host) host.innerHTML = '<h2>Check the cupboard</h2>' + shoppingNeeds().map(renderNeed).join('');
+  const count = document.querySelector('#buy-count');
+  if (count) count.textContent = buyCount();
+}
+
+const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown | Promise<unknown>> = {
+  home: () => { if (cooking) stopCooking(); navigate('Recipes'); },
+  nav: target => { if (cooking) stopCooking(); navigate(target.dataset.page as Page); },
+  back: () => navigate('Recipes'),
+  open: (_, id) => openRecipe(id),
+  filter: target => { filter = target.dataset.filter as Filter; render(); },
+  'reset-filters': () => { filter = 'All recipes'; query = ''; tag = ''; quick = ''; render(); },
+  import: importEditor,
+  'write-recipe': () => recipeForm(),
+  'save-link': () => {
+    const current = dialog.querySelector<HTMLInputElement>('input[name="link"]')?.value ?? '';
+    const initial = makeRecipe({ title: 'Recipe to try', source: current });
+    initial.title = '';
+    recipeForm(undefined, false, initial);
+  },
+  examples: () => importPreview(examples.map((example, index) => makeRecipe({ ...example, source: 'https://example.com/foodbank-sample-' + index }))),
+  'close-dialog': () => { dialog.close(); },
+  'edit-recipe': () => { const row = byId('recipe', recipeId); if (row) recipeForm(row); },
+  'print-recipe': () => window.print(),
+  'new-version': () => { const row = byId('recipe', recipeId); if (row) recipeForm(row, true); },
+  compare: () => {
+    const row = byId('recipe', recipeId);
+    if (!row) return;
+    const [original] = row.data.versions;
+    const current = findVersion(row.data, versionId);
+    const comparison = current.id === original.id ? row.data.versions.find(version => version.id !== original.id)! : current;
+    editor('Compare versions', '<div class="form-grid comparison">' + [original, comparison].map(version =>
+      '<section><h3>' + html(version.name) + '</h3>' + times(version) + '<ul>'
+      + version.ingredients.map(item => '<li>' + html([scaledIngredient(item, 1, false).quantity, item.name].filter(Boolean).join(' ')) + '</li>').join('')
+      + '</ul></section>').join('') + '</div>', 'Done', () => {});
+  },
+  'star-version': async () => {
+    const row = byId('recipe', recipeId);
+    if (!row || row.data.preferred === versionId) return;
+    await store!.update({ ...row, data: { ...row.data, preferred: versionId } });
+    render();
+    message('Preferred version saved.');
+  },
+  favorite: async (_, id) => { await toggleRecipe(id || recipeId, 'favorite'); },
+  shortlist: async (_, id) => { await toggleRecipe(id || recipeId, 'shortlist'); },
+  units: () => { metricMode = !metricMode; render(); },
+  fit: () => { const row = byId('recipe', recipeId); if (row) fitRecipe(findVersion(row.data, versionId)); },
+  made: () => {
+    const row = cooking?.entry ?? byId('recipe', recipeId);
+    if (row) saveFoodLog(row, cooking?.version ?? findVersion(row.data, versionId), cooking?.servings ?? recipeServings);
+  },
+  addshop: (_, id) => {
+    const row = byId('recipe', id || recipeId);
+    if (!row) return;
+    const isOpen = row.id === recipeId;
+    const version = findVersion(row.data, isOpen ? versionId : undefined);
+    selection.set(row.id, { recipeId: row.id, versionId: version.id, servings: isOpen ? recipeServings ?? version.servings : version.servings });
+    render();
+    message(row.data.title + ' selected for shopping.');
+  },
+  'choose-recipes': chooseRecipes,
+  'goto-review': () => { review = true; navigate('Shopping'); },
+  'cancel-review': () => { review = false; shopDestination = null; render(); },
+  'remove-selection': (_, id) => { selection.delete(id); render(); },
+  'confirm-shop': confirmShopping,
+  'active-shops': () => { showFinishedShops = false; boughtOpen = false; render(); },
+  'finished-shops': () => { showFinishedShops = true; boughtOpen = false; render(); },
+  'finish-shop': async () => {
+    const trip = byId('trip', shopId);
+    if (!trip || trip.data.finished) return;
+    const left = store!.all('item').filter(row => row.data.shopId === trip.id && !row.data.checked).length;
+    const finish = async () => {
+      await store!.update({ ...trip, data: { ...trip.data, finished: dateKey() } });
+      showFinishedShops = true;
+      render();
+      message('List moved to Finished.');
+    };
+    if (left) editor('Finish this list?', '<p>' + left + (left === 1 ? ' item is' : ' items are')
+      + ' still unchecked. You can reopen the list from Finished.</p>', 'Finish list', finish);
+    else await finish();
+  },
+  'reopen-shop': async () => {
+    const trip = byId('trip', shopId);
+    if (!trip?.data.finished) return;
+    const { finished, ...data } = trip.data;
+    await store!.update({ ...trip, data });
+    showFinishedShops = false;
+    render();
+    message('List reopened.');
+  },
+  'new-trip': () => editor('New shopping list', '<label>List name<input name="title" value="Groceries" required maxlength="120"></label>', 'Create list', async data => {
+    const title = text(data, 'title');
+    if (!title) throw new Error('Enter a name for the list.');
+    const trip = newShoppingTrip(title);
+    await store!.insert([trip]);
+    showFinishedShops = false;
+    boughtOpen = false;
+    shopId = trip.id;
+    render();
+  }),
+  'edit-item': (_, id) => {
+    const row = byId('item', id);
+    if (!row) return;
+    editor('Edit grocery item', '<label>Item<input required name="name" maxlength="120" value="' + html(row.data.name) + '"></label>'
+    + '<label>Amount<input name="quantity" maxlength="80" value="' + html(row.data.quantity) + '"></label>'
+    + button('remove-item', 'Remove item', 'quiet', actions(id)), 'Save item', async data => {
+    const name = text(data, 'name');
+    if (!name) throw new Error('Enter an item name.');
+    await store!.update({ ...row, data: { ...row.data, name, quantity: text(data, 'quantity') } });
+    render();
+    });
+  },
+  'remove-item': async (_, id) => { const row = byId('item', id); if (row) await store!.remove(row); dialog.close(); render(); },
+  'add-staple': () => editor('Add a staple', '<label>Ingredient<input required name="name" maxlength="120"></label>'
+    + '<label>How much is left?<select name="status"><option>Low</option><option selected>Medium</option><option>Plenty</option></select></label>',
+    'Save staple', async data => {
+      const name = text(data, 'name');
+      if (!name) throw new Error('Enter an ingredient name.');
+      if (store!.all('staple').some(row => foodKey(row.data.name) === foodKey(name))) throw new Error('This staple is already saved.');
+      await store!.insert([draft('staple', { name, status: text(data, 'status') as 'Low' | 'Medium' | 'Plenty' })]);
+      render();
+    }),
+  'remove-staple': async (_, id) => { const row = byId('staple', id); if (row) await store!.remove(row); render(); },
+  'plan-recipe': target => planEditor(undefined, target.dataset.date),
+  'edit-plan': (_, id) => planEditor(byId('plan', id)),
+  'delete-plan': async (_, id) => { const row = byId('plan', id); if (row) await store!.remove(row); dialog.close(); render(); },
+  'previous-week': () => { mealWeek = shiftDate(mealWeek, -7); render(); },
+  'next-week': () => { mealWeek = shiftDate(mealWeek, 7); render(); },
+  'this-week': () => { mealWeek = weekOf(dateKey()); render(); },
+  'shop-week': () => {
+    const rows = store!.all('plan').filter(row => row.data.date >= mealWeek && row.data.date <= shiftDate(mealWeek, 6));
+    for (const row of rows) selection.set(row.id, { ...row.data.selection });
+    review = true;
+    navigate('Shopping');
+  },
+  'start-cook': async () => {
+    const entry = byId('recipe', recipeId);
+    if (!entry) return;
+    const version = findVersion(entry.data, versionId);
+    if (!version.steps.length) return;
+    cooking = { entry, version, servings: recipeServings, step: 0 };
+    render();
+    try { if ('wakeLock' in navigator) wake = await navigator.wakeLock.request('screen'); } catch { /* optional on some browsers */ }
+  },
+  'stop-cook': () => { stopCooking(); render(); },
+  'next-step': () => { if (cooking) cooking.step++; render(); },
+  'previous-step': () => { if (cooking) cooking.step--; render(); },
+  'start-timer': () => {
+    if (!cooking) return;
+    const minutes = cooking.version.steps[cooking.step].minutes;
+    if (!minutes) return;
+    const key = cooking.entry.id + ':' + cooking.version.id + ':' + cooking.step;
+    timers.set(key, { end: Date.now() + minutes * 60_000, label: cooking.entry.data.title + ' · Step ' + (cooking.step + 1) });
+    updateTimers();
+  },
+  'stop-timer': (_, id) => { timers.delete(id); updateTimers(); },
+  backup: () => {
+    const file = new Blob([JSON.stringify({ format: 'foodbank-backup-v1', entries: store!.entries }, null, 2)], { type: 'application/json' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(file);
+    link.download = 'foodbank-' + dateKey() + '.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  },
+  signout: async () => {
+    const { error } = await client!.auth.signOut();
+    if (error) throw error;
+    stopCooking();
+    selection.clear();
+    cupboards.clear();
+    timers.clear();
+    recipeId = '';
+    shopId = '';
+    signInScreen();
+  },
+};
+
+async function toggleRecipe(id: string, field: 'favorite' | 'shortlist') {
+  const entry = byId('recipe', id);
+  if (!entry) return;
+  await store!.update({ ...entry, data: { ...entry.data, [field]: !entry.data[field] } });
+  render();
+}
+
+document.addEventListener('click', async event => {
+  const target = (event.target as HTMLElement).closest<HTMLElement>('[data-action]');
+  if (!target) return;
+  const action = target.dataset.action!;
+  const handler = clickHandlers[action];
+  if (!handler) return;
+  event.preventDefault();
+  if (busy || !store) return;
+  busy = true;
+  try { await handler(target, target.closest<HTMLElement>('[data-id]')?.dataset.id ?? ''); }
+  catch (error) {
+    const line = dialog.open ? dialog.querySelector('.form-error') : null;
+    if (line) line.textContent = errorText(error);
+    else message(errorText(error), true);
+  } finally { busy = false; }
+});
+
+document.addEventListener('submit', async event => {
+  const form = event.target as HTMLFormElement;
+  event.preventDefault();
+  if (busy) return;
+  const data = new FormData(form);
+  if (form.id === 'search') {
+    query = text(data, 'query'); tag = text(data, 'tag'); quick = text(data, 'quick');
+    render(); return;
+  }
+  busy = true;
+  const submit = form.querySelector<HTMLButtonElement>('button[type=submit]');
+  if (submit) submit.disabled = true;
+  try {
+    if (form.id === 'signin' && client) {
+      const { error } = await client.auth.signInWithPassword({ email: text(data, 'email'), password: String(data.get('password') ?? '') });
+      if (error) throw error;
+      await start();
+    } else if (form.id === 'quick-grocery' && store) {
+      const name = text(data, 'name');
+      if (!name) throw new Error('Enter an item name.');
+      const ingredient = parseIngredient(name);
+      const trip = shoppingDestination() ?? newShoppingTrip('Groceries');
+      const item = draft('item', { name: ingredient.amount === null ? name : ingredient.name,
+        quantity: ingredient.amount === null ? '' : showAmount(ingredient.amount, ingredient.unit), sources: [], checked: false, shopId: trip.id });
+      await store.insert(trip.revision ? [item] : [trip, item]);
+      shopId = trip.id;
+      showFinishedShops = false;
+      render();
+      message('Added ' + item.data.name + '.');
+      document.querySelector<HTMLInputElement>('#grocery-name')?.focus();
+    } else if (dialog.contains(form) && editorSubmit) {
+      const result = await editorSubmit(data, form);
+      if (result !== false && dialog.open && dialog.contains(form)) dialog.close();
+    }
+  } catch (error) {
+    const errorLine = form.querySelector('.form-error') ?? app.querySelector('#auth-error');
+    if (errorLine) errorLine.textContent = errorText(error);
+    else message(errorText(error), true);
+  } finally { busy = false; if (submit) submit.disabled = false; }
+});
+
+document.addEventListener('toggle', event => {
+  const target = event.target;
+  if (target instanceof HTMLDetailsElement && target.matches('.bought-list') && !showFinishedShops) boughtOpen = target.open;
+}, true);
+
+function updateBuyRow(field: HTMLInputElement) {
+  const row = field.closest<HTMLElement>('[data-key]');
+  if (!row) return;
+  const key = row.dataset.key!;
+  const current = cupboards.get(key) ?? { enough: false, amount: '' };
+  if (field.dataset.change === 'enough') {
+    current.enough = field.checked;
+    const amount = row.querySelector<HTMLInputElement>('[data-change=onhand]');
+    if (amount) amount.disabled = current.enough;
+  } else current.amount = field.value;
+  cupboards.set(key, current);
+  const need = shoppingNeeds().find(entry => entry.key === key);
+  const result = row.querySelector('[data-buy]');
+  if (need && result) result.textContent = buyLabel(need);
+  const total = document.querySelector('#buy-count');
+  if (total) total.textContent = buyCount();
+}
+
+document.addEventListener('input', event => {
+  const field = event.target;
+  if (field instanceof HTMLInputElement && field.dataset.change === 'onhand') updateBuyRow(field);
+});
+
+document.addEventListener('change', async event => {
+  const field = event.target as HTMLInputElement | HTMLSelectElement;
+  if (!store || busy) return;
+  const action = field.dataset.change ?? field.id;
+  const id = field.closest<HTMLElement>('[data-id]')?.dataset.id ?? '';
+  try {
+    if (action === 'version') { openRecipe(recipeId, field.value); return; }
+    if (action === 'servings') {
+      const value = parseAmount(field.value);
+      if (value && value > 0 && value <= 1000) recipeServings = value;
+      field.value = String(recipeServings ?? '');
+      const template = document.createElement('template');
+      template.innerHTML = renderRecipe();
+      const details = template.content.querySelector('.recipe-detail');
+      if (details) app.querySelector('.recipe-detail')?.replaceWith(details);
+      return;
+    }
+    if (action === 'trip-picker') { shopId = field.value; boughtOpen = false; render(); return; }
+    if (action === 'shop-destination') { shopDestination = field.value; render(); return; }
+    if (action === 'cook-step' && cooking) { cooking.step = Number(field.value); render(); return; }
+    if (action === 'enough' || action === 'onhand') {
+      updateBuyRow(field as HTMLInputElement); return;
+    }
+    if (action === 'selection-version' || action === 'selection-servings') {
+      const value = selection.get(id);
+      if (!value) return;
+      if (action === 'selection-version') {
+        value.versionId = field.value;
+        value.servings = findVersion(byId('recipe', value.recipeId)!.data, field.value).servings;
+        const input = field.closest('.shop-selection')?.querySelector<HTMLInputElement>('input');
+        if (input) { input.disabled = !value.servings; input.value = String(value.servings ?? ''); }
+      } else {
+        const servings = parseAmount(field.value);
+        if (servings && servings > 0 && servings <= 1000) value.servings = servings;
+        field.value = String(value.servings ?? '');
+      }
+      refreshNeeds(); return;
+    }
+    if (action === 'plan-recipe-choice') { selectFields(field.form!); return; }
+    if (action === 'plan-version') {
+      const form = field.form!;
+      const recipe = byId('recipe', (form.elements.namedItem('recipe') as HTMLSelectElement).value);
+      if (recipe) selectFields(form, { recipeId: recipe.id, versionId: field.value, servings: null });
+      return;
+    }
+    if (action === 'grocery-checked' || action === 'stock') {
+      busy = true;
+      if (action === 'grocery-checked') {
+        const row = byId('item', id);
+        if (row?.data.checked) boughtOpen = true;
+        if (row) await store.update({ ...row, data: { ...row.data, checked: (field as HTMLInputElement).checked } });
+      } else {
+        const row = byId('staple', id);
+        if (row) await store.update({ ...row, data: { ...row.data, status: field.value as 'Low' | 'Medium' | 'Plenty' } });
+      }
+      render();
+    }
+  } catch (error) { message(errorText(error), true); render(); }
+  finally { busy = false; }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (!store || document.hidden || dialog.open || cooking || review || busy || selection.size) return;
+  const current = store;
+  void current.load().then(() => { if (store === current && !dialog.open && !busy) render(); })
+    .catch(error => message(errorText(error), true));
+});
+window.setInterval(updateTimers, 1000);
+void start().catch(error => signInScreen(errorText(error)));

@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { makeRecipe, parseBatch } from '../src/imports.ts';
+import { findVersion, shiftDate, sourceKey, totalTime, weekOf } from '../src/model.ts';
+import { combineNeeds, limitingScale, metric, parseIngredient, scaledIngredient, servingScale } from '../src/quantities.ts';
+import { approvedRecipeUrl, extractRecipe } from '../supabase/functions/import-recipe/extract.ts';
+
+test('combine scaled versions and count each supply against the total once', () => {
+  const soup = makeRecipe({ title: 'Soup', servings: 4, ingredients: ['2 onions', '1 cup stock', '2 cloves garlic'] });
+  const salad = makeRecipe({ title: 'Salad', servings: 2, ingredients: ['1 onion', '2 tbsp stock', 'Parsley (optional)'] });
+  const original = findVersion(soup);
+  const extra = { ...original, id: 'extra', name: 'Extra garlic', ingredients: [...original.ingredients.slice(0, 2), parseIngredient('4 cloves garlic')] };
+  soup.versions.push(extra);
+  soup.preferred = extra.id;
+  const needs = combineNeeds([
+    { source: 'Soup · Extra garlic', version: findVersion(soup), scale: servingScale(extra, 6) },
+    { source: 'Salad', version: findVersion(salad), scale: 1 },
+  ]);
+  const onion = needs.find(row => row.name === 'Onion')!;
+  assert.equal(onion.measure?.amount, 4);
+  assert.equal(onion.measure!.amount - 1, 3);
+  assert.deepEqual(onion.sources, ['Soup · Extra garlic', 'Salad']);
+  assert.equal(needs.find(row => row.name === 'Garlic')?.measure?.amount, 6);
+  assert.equal(needs.filter(row => row.name === 'Stock').length, 1);
+  assert.equal(needs.some(row => row.name.includes('Parsley')), false);
+});
+
+test('scale by the tightest measured ingredient, including repeated lines', () => {
+  const recipe = makeRecipe({ title: 'Rice', servings: 4, ingredients: ['160 g rice', '80 g rice', '2 onions'] });
+  const needs = combineNeeds([{ source: 'Rice', version: findVersion(recipe), scale: 1 }]);
+  assert.deepEqual(limitingScale(needs, { 'rice|mass': 180, 'onion|count': 2 }), { scale: .75, ingredient: 'Rice' });
+});
+
+test('structured imports preserve original measurements and named cook step references', () => {
+  const [recipe] = parseBatch(JSON.stringify({ recipes: [{ title: 'Cake', servings: '4 servings', prepTime: 'PT15M', cookTime: 'PT30M',
+    ingredients: ['1½ cups all-purpose flour', '2 tbsp oil, divided'], tags: ['Baking', 'baking', 'Make ahead'],
+    steps: [{ text: 'Mix half the oil in the bowl.', uses: [{ ingredient: 1, fraction: .5 }] }] }] }));
+  const version = findVersion(recipe);
+  assert.equal(totalTime(version), 45);
+  assert.equal(version.ingredients[0].amount, 1.5);
+  assert.equal(version.ingredients[1].note, 'divided');
+  assert.equal(version.steps[0].uses?.[0].fraction, .5);
+  assert.equal(version.ingredients[0].raw, '1½ cups all-purpose flour');
+  assert.equal(metric(1.5, 'cup', 'all-purpose flour').amount, 180);
+  assert.equal(metric(1, 'cup', 'unknown ingredient').unit, 'ml');
+  assert.deepEqual(recipe.tags, ['Baking', 'Make ahead']);
+});
+
+test('unmeasured and incompatible amounts stay distinct', () => {
+  const recipe = makeRecipe({ title: 'Bowl', ingredients: ['1 can tomatoes', '250 g tomatoes', '2–3 tomatoes'] });
+  const needs = combineNeeds([{ source: recipe.title, version: findVersion(recipe), scale: 1 }]);
+  assert.equal(needs.length, 3);
+  assert.equal(parseIngredient('2–3 tomatoes').amount, null);
+});
+
+test('recipe view keeps spoons and existing metric units while converting US units', () => {
+  assert.equal(scaledIngredient(parseIngredient('1 tablespoon olive oil'), 2, true).quantity, '2 tbsp');
+  assert.equal(scaledIngredient(parseIngredient('2 tsp smoked paprika'), 0.5, true).quantity, '1 tsp');
+  assert.equal(scaledIngredient(parseIngredient('2 dl water'), 1, true).quantity, '2 dl');
+  assert.equal(scaledIngredient(parseIngredient('1 cup all-purpose flour'), 1, true).quantity, '≈ 120 g');
+  assert.match(scaledIngredient(parseIngredient('1 fl oz water'), 1, true).quantity, / ml$/);
+  assert.match(scaledIngredient(parseIngredient('1 lb potatoes'), 1, true).quantity, / g$/);
+});
+
+test('recipe sources deduplicate common tracking URLs and dates use Monday weeks', () => {
+  assert.equal(sourceKey('https://www.example.com/recipe/?utm_source=feed#method'), sourceKey('http://example.com/recipe'));
+  assert.equal(sourceKey('javascript:alert(1)'), '');
+  assert.equal(weekOf('2026-12-13'), '2026-12-07');
+  assert.equal(shiftDate('2026-12-28', 7), '2027-01-04');
+});
+
+test('hosted importer extracts JSON-LD without accepting arbitrary origins or ports', () => {
+  const page = '<script type="application/ld+json">{"@graph":[{"@type":["Thing","Recipe"],"name":"Soup","recipeYield":"2 servings"}]}</script>';
+  assert.deepEqual(extractRecipe(page), { name: 'Soup', recipeYield: '2 servings' });
+  assert.equal(approvedRecipeUrl('https://www.allrecipes.com/recipe/1/').hostname, 'www.allrecipes.com');
+  for (const url of ['https://allrecipes.com.evil.test', 'https://allrecipes.com:8777', 'https://allrecipes.com@127.0.0.1/', 'file:///a', 'https://169.254.169.254/']) {
+    assert.throws(() => approvedRecipeUrl(url));
+  }
+});

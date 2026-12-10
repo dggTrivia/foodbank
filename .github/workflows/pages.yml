@@ -1,0 +1,73 @@
+name: Publish FoodBank to GitHub Pages
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: foodbank-pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Build authenticated site
+        shell: bash
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          [[ "$VITE_SUPABASE_URL" =~ ^https://[a-z0-9-]+\.supabase\.co/?$ ]] || { echo "Set VITE_SUPABASE_URL to the HTTPS Supabase project URL in the repository variables."; exit 1; }
+          [[ "$VITE_SUPABASE_PUBLISHABLE_KEY" =~ ^sb_publishable_[A-Za-z0-9_-]+$ ]] || { echo "Set VITE_SUPABASE_PUBLISHABLE_KEY to the Supabase publishable key in the repository variables."; exit 1; }
+          node --input-type=module <<'NODE'
+          const url = process.env.VITE_SUPABASE_URL;
+          const headers = { apikey: process.env.VITE_SUPABASE_PUBLISHABLE_KEY };
+          const get = path => fetch(new URL(path, url), { headers, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+
+          try {
+            const auth = await get('/auth/v1/settings');
+            if (!auth.ok) throw new Error('Check that the Supabase URL and publishable key belong to the same project.');
+            const settings = await auth.json().catch(() => null);
+            if (settings?.disable_signup !== true || settings.external?.email !== true || settings.external?.anonymous_users !== false) {
+              throw new Error('Enable email sign-in and disable signup and anonymous sign-in in Supabase Auth.');
+            }
+
+            const kitchen = await get('/rest/v1/foodbank_entries?select=id&limit=1');
+            const denial = kitchen.status === 401 ? await kitchen.json().catch(() => null) : null;
+            if (denial?.code !== '42501') throw new Error('Apply the FoodBank migration and verify anonymous access is denied.');
+          } catch (error) {
+            console.error(`Supabase deployment check failed. ${error.message}`);
+            process.exitCode = 1;
+          }
+          NODE
+          npm run build
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
