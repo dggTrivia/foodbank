@@ -1,3 +1,5 @@
+import type { ProgressRow } from './progress-sync.ts';
+
 export type Ingredient = { name: string; amount: number | null; unit: string; note?: string; optional?: boolean; raw?: string };
 export type Step = { id?: string; text: string; section?: string; minutes?: number; uses?: { ingredient: number; fraction?: number }[] };
 export type Version = {
@@ -15,7 +17,7 @@ export type Staple = { name: string; status: 'Low' | 'Medium' | 'Plenty' };
 export type Selection = { recipeId: string; versionId: string; servings: number | null };
 export type ScheduledPlan = { date: string; selection: Selection; weeklyTry: boolean; note: string };
 export type QueuedDish = { id: string; selection: Selection; date: string; note: string };
-export type Plan = ScheduledPlan | { queue: QueuedDish[] };
+export type Plan = ScheduledPlan | { queue: QueuedDish[] } | ProgressRow;
 export const queueLimit = 10;
 export type ShoppingItem = {
   name: string; quantity: string; sources: string[]; checked: boolean; shopId: string;
@@ -29,6 +31,14 @@ export type Kind = keyof Data;
 export type Entry<K extends Kind = Kind> = K extends Kind
   ? { id: string; kind: K; data: Data[K]; revision: number }
   : never;
+
+export async function stableEntryId(namespace: string, owner: string, key: string) {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(namespace + ':' + owner + ':' + key)));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = [...bytes.slice(0, 16)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
 
 export function labelKey(text: string) {
   return text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();

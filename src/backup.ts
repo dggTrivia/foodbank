@@ -1,4 +1,4 @@
-import { sourceKey, type Entry, type Recipe, type Selection } from './model.ts';
+import { sourceKey, stableEntryId, type Entry, type Recipe, type Selection } from './model.ts';
 import { foodKey } from './quantities.ts';
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -60,14 +60,6 @@ export function readBackup(input: string): Entry[] {
   return value.entries as Entry[];
 }
 
-async function restoreId(owner: string, id: string) {
-  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('foodbank.restore.v1:' + owner + ':' + id)));
-  bytes[6] = (bytes[6] & 15) | 64;
-  bytes[8] = (bytes[8] & 63) | 128;
-  const hex = [...bytes.slice(0, 16)].map(byte => byte.toString(16).padStart(2, '0')).join('');
-  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
-}
-
 export async function planRestore(incoming: Entry[], current: Entry[], queueKey: string) {
   const entries: Entry[] = [];
   const ids = new Map(current.map(row => [row.id, row]));
@@ -75,7 +67,8 @@ export async function planRestore(incoming: Entry[], current: Entry[], queueKey:
   const trips = new Map<string, string>();
   const sources = new Map(current.flatMap(row => row.kind === 'recipe' && row.data.sourceKey ? [[row.data.sourceKey, row] as const] : []));
   const staples = new Set(current.flatMap(row => row.kind === 'staple' ? [foodKey(row.data.name)] : []));
-  const remapped = new Map(await Promise.all(incoming.map(async row => [row.id, await restoreId(queueKey, row.id)] as const)));
+  const remapped = new Map(await Promise.all(incoming.map(async row =>
+    [row.id, await stableEntryId('foodbank.restore.v1', queueKey, row.id)] as const)));
   const find = (row: Entry) => ids.get(row.id) ?? ids.get(remapped.get(row.id)!);
   const make = <T extends Entry>(row: T, data: T['data'], id = remapped.get(row.id)!) => ({ ...row, id, data, revision: 0 }) as T;
   const fixSelection = (pick: Selection) => {
@@ -121,7 +114,7 @@ export async function planRestore(incoming: Entry[], current: Entry[], queueKey:
       });
       skippedLinks += row.data.queue.length - queue.length;
       entries.push(make(row, { queue }, queueKey));
-    } else {
+    } else if ('date' in row.data) {
       const selection = fixSelection(row.data.selection);
       if (selection) entries.push(make(row, { ...row.data, selection }));
     }

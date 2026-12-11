@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { queueLimit } from './model.ts';
+import { queueLimit, stableEntryId } from './model.ts';
 import type { Data, Entry, Kind, QueuedDish, ScheduledPlan } from './model.ts';
+import type { ProgressRemote, ProgressRow } from './progress-sync.ts';
 
 const url = import.meta.env.VITE_SUPABASE_URL?.trim();
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim();
@@ -51,6 +52,46 @@ export class Store {
     return this.owner ?? '00000000-0000-4000-8000-000000000001';
   }
 
+  progressRemote(): ProgressRemote | undefined {
+    const remote = this.remote;
+    const owner = this.owner;
+    if (!remote || !owner) return;
+    const revisions = new Map<string, number>();
+    return {
+      async read() {
+        const rows: ProgressRow[] = [];
+        const limit = 500;
+        for (let page = 0; ; page++) {
+          const { data, error } = await remote.from(table).select('data,revision')
+            .eq('kind', 'plan').eq('data->>scope', 'progress-v1').order('id').range(page * limit, (page + 1) * limit - 1)
+            .abortSignal(AbortSignal.timeout(8000));
+          if (error) throw error;
+          for (const row of data) {
+            rows.push(row.data as ProgressRow);
+            revisions.set(row.data.key, row.revision);
+          }
+          if (data.length < limit) return rows;
+        }
+      },
+      async write(row, base) {
+        const id = await stableEntryId('foodbank.progress.v1', owner, row.key);
+        if (base === null) {
+          const { error } = await remote.from(table).insert({ id, owner_id: owner, kind: 'plan', data: row, revision: 1 })
+            .abortSignal(AbortSignal.timeout(8000));
+          if (error?.code === '23505') return false;
+          if (error) throw error;
+          return true;
+        }
+        const revision = revisions.get(row.key);
+        if (revision === undefined) return false;
+        const { data, error } = await remote.from(table).update({ data: row, revision: revision + 1 })
+          .eq('id', id).eq('revision', revision).eq('data->>token', base).select('id').abortSignal(AbortSignal.timeout(8000)).maybeSingle();
+        if (error) throw error;
+        return !!data;
+      },
+    };
+  }
+
   load() {
     if (this.loading) return this.loading;
     this.loading = this.read().finally(() => { this.loading = null; });
@@ -68,7 +109,7 @@ export class Store {
       const { data, error } = await this.remote.from(table).select(columns)
         .order('id').range(page * pageSize, (page + 1) * pageSize - 1);
       if (error) throw error;
-      rows.push(...data.map(fromRow));
+      rows.push(...data.map(fromRow).filter(row => row.kind !== 'plan' || !('scope' in row.data)));
       if (data.length < pageSize) break;
     }
     this.entries = rows;

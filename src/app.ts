@@ -13,6 +13,7 @@ import { stepEditor } from './step-editor.ts';
 import { resumeStep, stepId, timerStep } from './cook-progress.ts';
 import { mergeGrocery } from './shopping-merge.ts';
 import { planRestore, readBackup } from './backup.ts';
+import { ProgressSync, type ProgressValue } from './progress-sync.ts';
 
 const app = document.querySelector<HTMLElement>('#app')!;
 const dialog = document.querySelector<HTMLDialogElement>('#editor')!;
@@ -54,13 +55,18 @@ type ShoppingSave = { trip: Entry<'trip'>; rows: Entry<'item'>[]; existing: bool
 let shoppingSave: ShoppingSave | null = null;
 let shoppingStorageKey = '';
 let lastShoppingSnapshot: string | null = null;
+let progressSync: ProgressSync | undefined;
+let progressStatus = '';
+let syncTimer = 0;
+let applyingProgress = false;
+const incomingProgress = new Map<string, { value: ProgressValue; conflict: boolean }>();
 let store: Store | null = null;
 let account = '';
 let busy = false;
 let noticeTimer = 0;
 type CookProgress = {
   versionId: string; servings: number | null; step: number; stepId?: string; ready: Record<number, string>;
-  timers: Record<string, number>; queueId: string; metric: boolean;
+  timers: Record<string, number>; queueId: string; metric: boolean; updatedAt?: number;
 };
 let cooking: { entry: Entry<'recipe'>; version: Version; progress: CookProgress } | null = null;
 let savedCooks: Record<string, CookProgress> = {};
@@ -158,6 +164,7 @@ function render() {
     + '<a class="brand" href="./" data-action="home"><span>' + icon('leaf') + '</span>FoodBank</a>'
     + '<nav aria-label="Main">' + nav + '</nav><div class="sidebar-footer"><div class="account">'
     + icon('shield') + '<span title="' + accountLabel + '">' + accountLabel + '</span></div>'
+    + (progressSync ? '<small class="progress-status" role="status">' + html(progressStatus) + '</small>' : '')
     + themePicker() + '<div class="sidebar-actions">' + button('backup', 'Export kitchen', 'quiet')
     + button('restore-backup', 'Restore backup', 'quiet')
     + (localPreview ? '' : button('signout', 'Sign out', 'quiet')) + '</div></div></aside><main id="main" tabindex="-1">' + content + '</main></div>';
@@ -250,7 +257,7 @@ function filterLabel(label: string, count: number) {
 }
 
 function renderRecipes() {
-  const recent = Object.keys(savedCooks).reverse().map(id => byId('recipe', id))
+  const recent = Object.keys(savedCooks).reverse().sort((a, b) => (savedCooks[b].updatedAt ?? 0) - (savedCooks[a].updatedAt ?? 0)).map(id => byId('recipe', id))
     .find(row => row && cookingVersion(row, savedCooks[row.id]));
   return header('Recipe book', 'Save the dishes you love and the ones you want to try.', button('import', icon('plus') + ' Add recipe', 'primary'))
     + (recent ? '<div class="selection-bar" ' + actions(recent.id) + '><strong>' + html(recent.data.title)
@@ -567,35 +574,90 @@ function shoppingDraftBanner() {
 
 function saveShoppingDraft() {
   if (!shoppingStorageKey) return;
+  if (incomingProgress.has('shopping')) return;
+  const snapshot = selection.size || shoppingSave ? JSON.stringify({
+    selection: [...selection], cupboards: [...cupboards], destination: shopDestination, pending: shoppingSave,
+    previous: previousShopping && { selection: [...previousShopping.selection], cupboards: [...previousShopping.cupboards], destination: previousShopping.destination },
+  }) : null;
+  if (snapshot === lastShoppingSnapshot) return;
+  writeShoppingCache(snapshot);
+  queueProgress('shopping', snapshot);
+}
+
+function writeShoppingCache(snapshot: ProgressValue) {
+  lastShoppingSnapshot = snapshot;
   try {
-    const snapshot = selection.size || shoppingSave ? JSON.stringify({
-      selection: [...selection], cupboards: [...cupboards], destination: shopDestination, pending: shoppingSave,
-      previous: previousShopping && { selection: [...previousShopping.selection], cupboards: [...previousShopping.cupboards], destination: previousShopping.destination },
-    }) : null;
-    if (snapshot === lastShoppingSnapshot) return;
     if (snapshot === null) localStorage.removeItem(shoppingStorageKey);
     else localStorage.setItem(shoppingStorageKey, snapshot);
-    lastShoppingSnapshot = snapshot;
   } catch { /* Keep the open review usable when browser storage is unavailable. */ }
 }
 
-function loadShoppingDraft() {
+function loadShoppingDraft(snapshot?: ProgressValue) {
   try {
-    const snapshot = localStorage.getItem(shoppingStorageKey);
+    if (snapshot === undefined) snapshot = localStorage.getItem(shoppingStorageKey);
     const saved = JSON.parse(snapshot ?? 'null');
-    if (!saved) return;
-    const picks = (values: [string, Selection][]) => new Map(values.filter(([, pick]) => byId('recipe', pick.recipeId)));
-    const loaded = picks(saved.selection);
-    const stock = new Map<string, { enough: boolean; amount: string }>(saved.cupboards);
-    const previous = saved.previous && { selection: picks(saved.previous.selection),
+    const loaded = new Map<string, Selection>(saved?.selection);
+    const stock = new Map<string, { enough: boolean; amount: string }>(saved?.cupboards);
+    const previous = saved?.previous && { selection: new Map<string, Selection>(saved.previous.selection),
       cupboards: new Map<string, { enough: boolean; amount: string }>(saved.previous.cupboards), destination: saved.previous.destination };
     selection = loaded;
     cupboards = stock;
-    shopDestination = saved.destination;
-    shoppingSave = saved.pending;
-    previousShopping = previous;
-    lastShoppingSnapshot = snapshot;
+    shopDestination = saved?.destination ?? null;
+    shoppingSave = saved?.pending ?? null;
+    previousShopping = previous ?? null;
+    if (!selection.size && !shoppingSave) review = false;
+    writeShoppingCache(snapshot);
   } catch { /* An unreadable local draft can be replaced by a new review. */ }
+}
+
+function queueProgress(key: string, value: ProgressValue) {
+  if (!progressSync || incomingProgress.has(key)) return;
+  progressSync.set(key, value);
+  window.clearTimeout(syncTimer);
+  syncTimer = window.setTimeout(() => void refreshProgress(), 250);
+}
+
+async function refreshProgress(starting = false) {
+  const sync = progressSync;
+  if (!sync) return;
+  await sync.sync();
+  if (progressSync !== sync || (!starting && (busy || dialog.open)) || applyingProgress || !incomingProgress.size) return;
+  applyingProgress = true;
+  try {
+    const current = store;
+    // Recipe or list references may have been created on the other device as well.
+    await current?.load();
+    if (progressSync !== sync || (!starting && (busy || dialog.open))) return;
+    let changed = false;
+    let conflict = false;
+    for (const [key, update] of incomingProgress) {
+      incomingProgress.delete(key);
+      conflict ||= update.conflict;
+      if (key === 'shopping') {
+        if (update.value === lastShoppingSnapshot && !update.conflict) continue;
+        loadShoppingDraft(update.value);
+        changed = true;
+      } else if (key.startsWith('cook:')) {
+        const id = key.slice(5);
+        const previous = savedCooks[id] ? JSON.stringify(savedCooks[id]) : null;
+        if (update.value === previous && !update.conflict) continue;
+        const progress: CookProgress | undefined = update.value ? JSON.parse(update.value) : undefined;
+        cacheCook(id, progress);
+        if (cooking?.entry.id === id) {
+          const entry = byId('recipe', id);
+          const version = entry && cookingVersion(entry, progress);
+          if (entry && version && progress) {
+            setCookingState(entry, version, progress);
+            cacheCook(id, progress);
+          } else stopCooking();
+        }
+        changed = true;
+      }
+    }
+    if (changed) render();
+    if (conflict) message('Progress changed on another device. FoodBank loaded the saved version from your account.', true);
+  } catch { /* Retry the account refresh without replacing the visible draft. */ }
+  finally { applyingProgress = false; }
 }
 
 function newShoppingTrip(title: string, picks: Selection[] = []) {
@@ -1091,6 +1153,10 @@ function planEditor(entry?: Entry<'plan'> & { data: ScheduledPlan }, date?: stri
 }
 
 function signInScreen(reason = '') {
+  progressSync?.close();
+  progressSync = undefined;
+  incomingProgress.clear();
+  progressStatus = '';
   store = null;
   app.innerHTML = '<main class="auth-screen"><header class="auth-heading"><a class="brand" href="./"><span>' + icon('leaf') + '</span>FoodBank</a>'
     + themePicker() + '</header>'
@@ -1122,6 +1188,21 @@ async function start() {
     savedCooks = readSavedCooks();
     shoppingStorageKey = 'foodbank.shopping.v1.' + cookingOwner;
     loadShoppingDraft();
+    const remote = store?.progressRemote();
+    if (remote) {
+      const legacy = new Map<string, ProgressValue>(Object.entries(savedCooks).map(([id, progress]) => ['cook:' + id, JSON.stringify(progress)]));
+      if (lastShoppingSnapshot) legacy.set('shopping', lastShoppingSnapshot);
+      progressStatus = 'Checking saved progress…';
+      progressSync = new ProgressSync(remote, 'foodbank.progress-sync.v1.' + cookingOwner, localStorage, legacy,
+        (key, value, conflict) => incomingProgress.set(key, { value, conflict }),
+        status => {
+          progressStatus = status;
+          const label = app.querySelector('.progress-status');
+          if (label && label.textContent !== status) label.textContent = status;
+        });
+      // Apply before rendering the account to avoid an old local resume button.
+      await refreshProgress(true);
+    }
     render();
   } catch (error) { signInScreen(errorText(error)); }
 }
@@ -1172,12 +1253,20 @@ function readSavedCooks(fallback: Record<string, CookProgress> = {}): Record<str
   } catch { return fallback; }
 }
 
-function saveCook(id: string, progress?: CookProgress) {
+function cacheCook(id: string, progress?: CookProgress) {
   savedCooks = readSavedCooks(savedCooks);
   delete savedCooks[id];
   if (progress) savedCooks[id] = progress;
   try { localStorage.setItem(cookingStorageKey, JSON.stringify(savedCooks)); }
   catch { message('Cooking progress could not be saved on this device.', true); }
+}
+
+function saveCook(id: string, progress?: CookProgress) {
+  const before = readSavedCooks()[id];
+  const changed = (before ? JSON.stringify(before) : null) !== (progress ? JSON.stringify(progress) : null);
+  if (changed && progress) progress.updatedAt = Date.now();
+  cacheCook(id, progress);
+  if (changed) queueProgress('cook:' + id, progress ? JSON.stringify(progress) : null);
 }
 
 function cookingVersion(entry: Entry<'recipe'>, progress?: CookProgress) {
@@ -1205,7 +1294,7 @@ function migrateCookSteps(id: string, previous: Version) {
   saveCook(id, progress);
 }
 
-async function beginCooking(entry: Entry<'recipe'>, version: Version, progress: CookProgress) {
+function setCookingState(entry: Entry<'recipe'>, version: Version, progress: CookProgress) {
   recipeId = entry.id;
   page = 'Recipes';
   versionId = version.id;
@@ -1222,6 +1311,10 @@ async function beginCooking(entry: Entry<'recipe'>, version: Version, progress: 
     return match < 0 ? [] : [[match, signature]];
   }));
   cooking = { entry, version, progress };
+}
+
+async function beginCooking(entry: Entry<'recipe'>, version: Version, progress: CookProgress) {
+  setCookingState(entry, version, progress);
   saveCook(entry.id, progress);
   render();
   window.scrollTo(0, 0);
@@ -1288,6 +1381,12 @@ async function confirmShopping() {
   }
   const { trip, rows, existing } = shoppingSave;
   try {
+    if (progressSync) {
+      await progressSync.sync();
+      if (incomingProgress.has('shopping') || progressSync.hasPending('shopping')) {
+        throw new Error('Wait for the shopping draft to sync before saving this list.');
+      }
+    }
     if (rows.length && !existing && !byId('trip', trip.id)) await store!.insert([trip, ...rows]);
     if (rows.length && existing) {
       if (byId('trip', trip.id)?.data.finished !== undefined || !byId('trip', trip.id)) {
@@ -1656,6 +1755,7 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
   }),
   'restore-backup': restoreBackup,
   signout: async () => {
+    await progressSync?.sync();
     const { error } = await client!.auth.signOut();
     if (error) throw error;
     stopCooking();
@@ -1697,7 +1797,10 @@ document.addEventListener('click', async event => {
     const line = dialog.open ? dialog.querySelector('.form-error') : null;
     if (line) line.textContent = errorText(error);
     else message(errorText(error), true);
-  } finally { busy = false; }
+  } finally {
+    busy = false;
+    if (incomingProgress.size) void refreshProgress();
+  }
 });
 
 document.addEventListener('submit', async event => {
@@ -1738,7 +1841,11 @@ document.addEventListener('submit', async event => {
     const errorLine = form.querySelector('.form-error') ?? app.querySelector('#auth-error');
     if (errorLine) errorLine.textContent = errorText(error);
     else message(errorText(error), true);
-  } finally { busy = false; if (submit) submit.disabled = false; }
+  } finally {
+    busy = false;
+    if (submit) submit.disabled = false;
+    if (incomingProgress.size) void refreshProgress();
+  }
 });
 
 document.addEventListener('toggle', event => {
@@ -1880,10 +1987,14 @@ document.addEventListener('change', async event => {
 });
 
 document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) void refreshProgress();
   if (!store || document.hidden || dialog.open || cooking || review || busy || selection.size) return;
   const current = store;
   void current.load().then(() => { if (store === current && !dialog.open && !busy) render(); })
     .catch(error => message(errorText(error), true));
 });
+window.addEventListener('online', () => void refreshProgress());
+window.addEventListener('focus', () => void refreshProgress());
+window.setInterval(() => { if (!document.hidden) void refreshProgress(); }, 5000);
 window.setInterval(updateTimers, 1000);
 void start().catch(error => signInScreen(errorText(error)));

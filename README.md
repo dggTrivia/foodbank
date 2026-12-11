@@ -16,6 +16,10 @@ Open [the local preview](http://127.0.0.1:5173). Without Supabase credentials, t
 
 Run the browser regression tests with `npx playwright install --only-shell chromium` followed by `npm run test:browser`. The tests start their own local preview and use synthetic kitchens.
 
+## Resume across devices
+
+Sign in to the same FoodBank account on both devices. Wait for **Progress synced** on the first device before switching. The Recipe Book offers **Resume cooking**, and Shopping offers **Resume shopping review**. Timers use their saved end times. Changes made with the app open while offline stay in that browser until it reconnects.
+
 ## Hosted setup
 
 GitHub Free Pages requires a public publishing repository. The default site URL includes the GitHub account and repository name. The repository exposes its files and commit history, including author names and commit email addresses. Use a GitHub `noreply` address and the intended author name for this checkout before the first commit if you want to keep your personal details private. Kitchen entries and login details belong in Supabase, and exports belong in your private files. The browser bundle exposes the Supabase project URL and publishable key. [GitHub Pages publishing](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site) · [GitHub commit email settings](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address) · [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)
