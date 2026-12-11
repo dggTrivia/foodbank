@@ -63,7 +63,9 @@ const ingredientTags: [RegExp, string][] = [
 ];
 
 export function recipeTags(recipe: Pick<Recipe, 'title' | 'tags' | 'source'>, version: Version) {
-  const source = [recipe.title, ...recipe.tags].join(' ');
+  const publisher = labelKey(recipePublisher(recipe.source));
+  const topicTags = recipe.tags.filter(tag => !publisher || labelKey(tag) !== publisher);
+  const source = [recipe.title, ...topicTags].join(' ');
   const directions = version.steps.map(step => step.text).join(' ');
   const ingredients = [...new Set(version.ingredients.filter(item => !item.optional)
     .map(item => labelKey(canonicalIngredient(item.name))).filter(Boolean))];
@@ -78,5 +80,5 @@ export function recipeTags(recipe: Pick<Recipe, 'title' | 'tags' | 'source'>, ve
     ...(/\b(?:serve chilled|serve cold)\b/i.test(directions) ? ['Serve cold'] : []),
     ...(/\b(?:serve hot|serve warm)\b/i.test(directions) ? ['Serve hot'] : []),
   ];
-  return tagsFrom([recipePublisher(recipe.source), ...recipe.tags, ...derived], 72);
+  return tagsFrom([...topicTags, ...derived], 72);
 }

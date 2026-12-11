@@ -49,14 +49,14 @@ test('recipe labels preserve authored tags and reflect the chosen version', () =
   assert.deepEqual(recipe.tags, ['Weeknight']);
 });
 
-test('source tags use publisher names and can be combined with other tags', () => {
+test('publisher names stay separate from recipe tags, including older imports', () => {
   const recipe = makeRecipe({ title: 'Beef phở', source: 'https://www.joshuaweissman.com/recipes/example', tags: ['Vietnamese', 'joshua weissman'] });
   const tags = recipeTags(recipe, findVersion(recipe));
-  assert.deepEqual(tags.filter(tag => tag.toLowerCase() === 'joshua weissman'), ['Joshua Weissman']);
+  assert.equal(recipePublisher(recipe.source), 'Joshua Weissman');
+  assert.equal(tags.some(tag => tag.toLowerCase() === 'joshua weissman'), false);
   assert.equal(recipePublisher('https://example.com/stew'), 'example.com');
   assert.equal(recipePublisher(''), '');
-  assert.equal(matchesRecipeTags(tags, ['joshua weissman', 'vietnamese'], 'all'), true);
-  assert.equal(matchesRecipeTags(tags, ['Joshua Weissman', 'Japanese'], 'all'), false);
-  assert.equal(matchesRecipeTags(tags, ['Joshua Weissman', 'Japanese'], 'any'), true);
+  assert.equal(matchesRecipeTags(tags, ['beef', 'vietnamese'], 'all'), false);
+  assert.equal(matchesRecipeTags(tags, ['japanese', 'vietnamese'], 'any'), true);
   assert.equal(matchesRecipeTags(tags, [], 'any'), true);
 });

@@ -23,6 +23,8 @@ let page: Page = 'Recipes';
 let filter: Filter = 'All recipes';
 let query = '';
 let selectedTags: string[] = [];
+let selectedSources: string[] = [];
+const ownRecipes = 'My recipes';
 let tagMatch: 'all' | 'any' = 'all';
 let quick = '';
 let recipeIngredient = '';
@@ -150,11 +152,12 @@ function renderRecipes() {
   const filterMatch = (recipe: Recipe, view: Filter) => view === 'All recipes' || (view === 'Made' && recipe.history.length > 0)
     || (view === 'To try' && !recipe.history.length) || (view === 'Favorites' && recipe.favorite)
     || (view === 'Shortlist' && recipe.shortlist);
-  const rows = rowsWithDetails.filter(({ data: recipe, version, tags, coverage }) => {
+  const rows = rowsWithDetails.filter(({ data: recipe, version, tags, publisher, coverage }) => {
     const ingredientKeys = version.ingredients.map(item => foodKey(item.name));
-    const searchable = [recipe.title, ...tags, ...version.ingredients.map(i => i.name), ...ingredientKeys, ...recipe.history.map(item => item.note)].join(' ');
+    const searchable = [recipe.title, publisher, ...tags, ...version.ingredients.map(i => i.name), ...ingredientKeys, ...recipe.history.map(item => item.note)].join(' ');
     return filterMatch(recipe, filter) && (labelKey(searchable).includes(labelKey(query)) || ingredientKeys.includes(foodKey(query)))
       && matchesRecipeTags(tags, selectedTags, tagMatch)
+      && (!selectedSources.length || selectedSources.includes(publisher || ownRecipes))
       && (!wanted || ingredientKeys.includes(wanted))
       && (quick !== 'quick' || (totalTime(version) !== null && totalTime(version)! < 30))
       && (quick !== 'few' || (coverage.required > 0 && coverage.required < 8));
@@ -169,8 +172,8 @@ function renderRecipes() {
     }
     return byTitle;
   });
-  const cards = rows.map(({ id, data, version: v, tags, coverage }) => {
-    const meta = [totalTime(v) === null ? '' : totalTime(v) + ' min total', v.servings ? v.servings + ' servings' : '',
+  const cards = rows.map(({ id, data, version: v, tags, publisher, coverage }) => {
+    const meta = [publisher, totalTime(v) === null ? '' : totalTime(v) + ' min total', v.servings ? v.servings + ' servings' : '',
       coverage.required ? coverage.required + ' required' : '',
       data.versions.length > 1 ? data.versions.length + ' versions' : ''].filter(Boolean).join(' · ');
     const pantry = coverage.required && (staples.size || recipeSort === 'staples')
@@ -191,6 +194,7 @@ function renderRecipes() {
     + '<div class="tabs" aria-label="Recipe views">' + filters.map(name => button('filter', html(name), name === filter ? 'selected' : '',
       'data-filter="' + html(name) + '" aria-pressed="' + (name === filter) + '"')).join('') + '</div>'
     + '<form id="search" class="filters"><label class="search-field">' + icon('search') + '<input type="search" name="query" placeholder="Search recipes, ingredients or tags" aria-label="Search recipes" value="' + html(query) + '"></label>'
+    + button('filter-source', 'Source' + (selectedSources.length ? ' (' + selectedSources.length + ')' : ''), '', 'aria-haspopup="dialog"')
     + button('filter-tags', 'Tags' + (selectedTags.length ? ' (' + selectedTags.length + ')' : ''), '', 'aria-haspopup="dialog"')
     + '<select name="quick" aria-label="Recipe filter">' + option('', 'All times and sizes', quick) + option('quick', 'Under 30 min', quick)
     + option('few', 'Fewer than 8 ingredients', quick) + '</select>'
@@ -199,6 +203,8 @@ function renderRecipes() {
     + option('fewest', 'Fewest ingredients', recipeSort) + option('publisher', 'Source website', recipeSort)
     + '</select></label><button class="button" type="submit">Apply filters</button></div>'
     + (recipeSort === 'staples' ? '<small>Based on your staple levels. Review quantities before shopping.</small>' : '') + '</form>'
+    + (selectedSources.length ? '<div class="active-tag-filters"><span>Source</span><div class="tags">'
+      + selectedSources.map(name => '<span>' + html(name) + '</span>').join('') + '</div>' + button('clear-sources', 'Clear sources', 'quiet') + '</div>' : '')
     + (selectedTags.length ? '<div class="active-tag-filters"><span>' + (tagMatch === 'all' ? 'All of' : 'Any of') + '</span><div class="tags">'
       + selectedTags.map(name => '<span>' + html(name) + '</span>').join('') + '</div>' + button('clear-tags', 'Clear tags', 'quiet') + '</div>' : '')
     + (selection.size ? '<div class="selection-bar"><strong>' + selection.size + ' selected for shopping</strong>'
@@ -507,29 +513,30 @@ function editor(title: string, body: string, submit: string, onSubmit: EditorSub
   else dialog.querySelector<HTMLElement>('input, select, textarea, button')?.focus();
 }
 
-function tagFilterEditor() {
+function recipeFilterEditor(kind: 'source' | 'tags') {
   const form = app.querySelector<HTMLFormElement>('#search');
-  const available = tagsFrom(store!.all('recipe').flatMap(row => recipeTags(row.data, findVersion(row.data))), Infinity)
-    .sort((first, second) => first.localeCompare(second));
-  const publishers = new Set(store!.all('recipe').map(row => labelKey(recipePublisher(row.data.source))));
-  const current = new Set(selectedTags.map(labelKey));
-  const tagOptions = (website: boolean) => available.filter(name => publishers.has(labelKey(name)) === website)
-    .map(name => '<label class="checkline" data-tag-option><input type="checkbox" name="tags" value="' + html(name) + '"'
+  const recipes = store!.all('recipe');
+  const bySource = kind === 'source';
+  const available = tagsFrom(bySource ? recipes.map(row => recipePublisher(row.data.source) || ownRecipes)
+    : recipes.flatMap(row => recipeTags(row.data, findVersion(row.data))), Infinity).sort((a, b) => a.localeCompare(b));
+  const current = new Set((bySource ? selectedSources : selectedTags).map(labelKey));
+  const choices = available.map(name => '<label class="checkline" data-tag-option><input type="checkbox" name="choices" value="' + html(name) + '"'
       + (current.has(labelKey(name)) ? ' checked' : '') + '> ' + html(name) + '</label>').join('');
-  const sources = tagOptions(true);
-  const topicTags = tagOptions(false);
-  editor('Filter by tags', '<label>Find a tag<input type="search" data-tag-search autocomplete="off"></label>'
-    + '<label>Match recipes with<select name="match">' + option('all', 'All selected tags', tagMatch)
-    + option('any', 'Any selected tag', tagMatch) + '</select></label>'
-    + (sources ? '<section class="tag-options" data-tag-group><h3>Source websites</h3>' + sources + '</section>' : '')
-    + (topicTags ? '<section class="tag-options" data-tag-group><h3>Recipe tags</h3>' + topicTags + '</section>' : '')
-    + '<p data-tag-empty' + (available.length ? ' hidden' : '') + '>No matching tags.</p>', 'Apply tags', data => {
+  editor(bySource ? 'Filter by source' : 'Filter by tags',
+    '<label>' + (bySource ? 'Find a source' : 'Find a tag') + '<input type="search" data-tag-search autocomplete="off"></label>'
+    + (bySource ? '<p>Choose any publishers you want to see. My recipes includes recipes without a source link.</p>'
+      : '<label>Match recipes with<select name="match">' + option('all', 'All selected tags', tagMatch)
+        + option('any', 'Any selected tag', tagMatch) + '</select></label>')
+    + '<div class="tag-options">' + choices + '</div>'
+    + '<p data-tag-empty' + (available.length ? ' hidden' : '') + '>' + (bySource ? 'No matching sources.' : 'No matching tags.') + '</p>',
+    bySource ? 'Apply sources' : 'Apply tags', data => {
       if (form) readRecipeFilters(new FormData(form));
-      tagMatch = data.get('match') === 'any' ? 'any' : 'all';
-      selectedTags = data.getAll('tags').map(String);
+      const picked = data.getAll('choices').map(String);
+      if (bySource) selectedSources = picked;
+      else { tagMatch = data.get('match') === 'any' ? 'any' : 'all'; selectedTags = picked; }
       render();
       dialog.close();
-      app.querySelector<HTMLButtonElement>('[data-action="filter-tags"]')?.focus();
+      app.querySelector<HTMLButtonElement>('[data-action="filter-' + kind + '"]')?.focus();
     });
   dialog.querySelector<HTMLInputElement>('[data-tag-search]')?.focus();
 }
@@ -660,7 +667,7 @@ function importPreview(incoming: Recipe[]) {
     return '<section class="import-preview"><label class="checkline"><input type="checkbox" name="include" value="' + index + '" '
       + (duplicate ? 'disabled' : 'checked') + '><strong>' + html(recipe.title) + '</strong>' + (duplicate ? ' · ' + duplicate : '') + '</label>'
       + '<p>' + html([v.servings ? v.servings + ' servings' : 'Servings need review', v.ingredients.length + ' ingredients', v.steps.length + ' steps'].join(' · ')) + '</p>'
-      + '<p>' + html(recipeTags(recipe, v).join(' · ')) + '</p>'
+      + '<p>' + html([recipePublisher(recipe.source), ...recipeTags(recipe, v)].filter(Boolean).join(' · ')) + '</p>'
       + (safeLink(recipe.image ?? '').startsWith('https://') ? '<a class="preview-photo" href="' + html(recipe.image)
         + '" target="_blank" rel="noopener noreferrer">View photo ↗</a>' : '')
       + '<details><summary>Review ingredients and steps</summary><ul>' + v.ingredients.map(item => {
@@ -910,8 +917,16 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
   back: () => navigate('Recipes'),
   open: (_, id) => openRecipe(id),
   filter: target => { filter = target.dataset.filter as Filter; render(); },
-  'reset-filters': () => { filter = 'All recipes'; query = ''; selectedTags = []; tagMatch = 'all'; quick = ''; recipeIngredient = ''; recipeSort = ''; render(); },
-  'filter-tags': tagFilterEditor,
+  'reset-filters': () => { filter = 'All recipes'; query = ''; selectedTags = []; selectedSources = []; tagMatch = 'all'; quick = ''; recipeIngredient = ''; recipeSort = ''; render(); },
+  'filter-tags': () => recipeFilterEditor('tags'),
+  'filter-source': () => recipeFilterEditor('source'),
+  'clear-sources': () => {
+    const form = app.querySelector<HTMLFormElement>('#search');
+    if (form) readRecipeFilters(new FormData(form));
+    selectedSources = [];
+    render();
+    app.querySelector<HTMLButtonElement>('[data-action="filter-source"]')?.focus();
+  },
   'clear-tags': () => {
     const form = app.querySelector<HTMLFormElement>('#search');
     if (form) readRecipeFilters(new FormData(form));
@@ -1236,13 +1251,9 @@ document.addEventListener('input', event => {
   if (field instanceof HTMLInputElement && field.dataset.change === 'onhand') updateBuyRow(field);
   if (field instanceof HTMLInputElement && field.hasAttribute('data-tag-search')) {
     const query = labelKey(field.value);
-    const groups = Array.from(dialog.querySelectorAll<HTMLElement>('[data-tag-group]'));
-    for (const group of groups) {
-      const options = Array.from(group.querySelectorAll<HTMLElement>('[data-tag-option]'));
-      for (const option of options) option.hidden = !labelKey(option.textContent ?? '').includes(query);
-      group.hidden = options.every(option => option.hidden);
-    }
-    dialog.querySelector<HTMLElement>('[data-tag-empty]')!.hidden = groups.some(group => !group.hidden);
+    const choices = Array.from(dialog.querySelectorAll<HTMLElement>('[data-tag-option]'));
+    for (const choice of choices) choice.hidden = !labelKey(choice.textContent ?? '').includes(query);
+    dialog.querySelector<HTMLElement>('[data-tag-empty]')!.hidden = choices.some(choice => !choice.hidden);
   }
 });
 
