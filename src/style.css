@@ -173,6 +173,7 @@ label { display: grid; gap: 5px; font-size: .91rem; font-weight: 600; min-width:
 .back-row { margin: -10px 0 12px; }
 .recipe-tools { padding-bottom: 13px; border-bottom: 1px solid var(--line); }
 .recipe-tools input { width: 88px; }
+.portion-controls { display: flex; align-items: end; gap: 8px; }
 .times { display: flex; flex-wrap: wrap; gap: 14px 35px; margin: 14px 0 19px; }
 .times dt { color: var(--muted); font-size: .84rem; }
 .times dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
