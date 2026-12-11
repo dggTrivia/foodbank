@@ -5,4 +5,5 @@ foodbank-????-??-??.json
 .env.*
 !.env.example
 .supabase/
+.foodbank/
 supabase/.temp/
