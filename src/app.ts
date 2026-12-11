@@ -49,7 +49,7 @@ let store: Store | null = null;
 let account = '';
 let busy = false;
 let noticeTimer = 0;
-let cooking: { entry: Entry<'recipe'>; version: Version; servings: number | null; step: number } | null = null;
+let cooking: { entry: Entry<'recipe'>; version: Version; servings: number | null; step: number; ready: Set<number> } | null = null;
 const timers = new Map<string, { end: number; label: string }>();
 let wake: WakeLockSentinel | undefined;
 
@@ -531,10 +531,16 @@ function renderSteps(version: Version) {
 function renderCooking() {
   const state = cooking!;
   const step = state.version.steps[state.step];
+  const next = state.version.steps[state.step + 1];
   const scale = servingScale(state.version, state.servings);
   const uses = step.uses?.filter(use => !!state.version.ingredients[use.ingredient]) ?? [];
+  const notes = state.entry.data.notes;
+  const notesOpen = app.querySelector<HTMLDetailsElement>('.cook-notes')?.open ?? true;
+  const ingredientsOpen = app.querySelector<HTMLDetailsElement>('.cook-ingredients')?.open ?? false;
   return '<div class="back-row">' + button('stop-cook', icon('back') + ' Back to recipe', 'quiet') + '</div>'
     + header(state.entry.data.title, state.version.name + (state.servings ? ' · ' + state.servings + ' portions' : ''))
+    + (notes ? '<details class="cook-notes"' + (notesOpen ? ' open' : '') + '><summary>Recipe notes</summary><p>'
+      + html(notes) + '</p></details>' : '')
     + '<section class="cooking"><div class="cook-progress"><strong>Step ' + (state.step + 1) + ' of ' + state.version.steps.length + '</strong>'
     + '<label><span class="sr-only">Go to step</span><select id="cook-step">' + state.version.steps.map((_, index) => option(String(index), 'Step ' + (index + 1), String(state.step))).join('') + '</select></label></div>'
     + (step.section ? '<h2 class="step-section">' + html(step.section) + '</h2>' : '')
@@ -545,10 +551,20 @@ function renderCooking() {
     }).join('') + '</ul>' : '')
     + (step.minutes ? button('start-timer', icon('clock') + ' Start ' + step.minutes + ' min timer') : '')
     + '<div class="cook-controls">' + button('previous-step', 'Previous', '', state.step === 0 ? 'disabled' : '')
-    + (state.step + 1 === state.version.steps.length ? button('made', 'Log cooking', 'primary') : button('next-step', 'Next step ' + icon('chevron'), 'primary')) + '</div>'
-    + '</section><details class="cook-ingredients"><summary>All ingredients for this version</summary><ul class="ingredients">'
-    + state.version.ingredients.map(item => '<li><strong>' + html(scaledIngredient(item, scale, metricMode).quantity)
-      + '</strong><span>' + html(item.name) + '</span></li>').join('') + '</ul></details><div id="timers" class="timers"></div>';
+    + (next ? button('next-step', 'Next step ' + icon('chevron'), 'primary') : button('made', 'Log cooking', 'primary')) + '</div>'
+    + (next ? '<p class="cook-preview"><strong>Coming up</strong> ' + html(next.text) + '</p>' : '')
+    + '</section><div id="timers" class="timers"></div>'
+    + (state.version.ingredients.length ? '<details class="cook-ingredients"' + (ingredientsOpen ? ' open' : '')
+      + '><summary>Ingredient checklist <span id="cook-ready-count">' + cookReadyCount() + '</span></summary>'
+      + '<ul class="ingredients cook-checklist">'
+      + state.version.ingredients.map((item, index) => '<li><label class="checkline"><input type="checkbox" data-change="cook-ingredient" value="'
+        + index + '"' + (state.ready.has(index) ? ' checked' : '') + '><span><strong>' + html(scaledIngredient(item, scale, metricMode).quantity)
+        + '</strong> ' + html(item.name) + (item.optional ? ' <small>Optional</small>' : '') + '</span></label></li>').join('')
+      + '</ul></details>' : '');
+}
+
+function cookReadyCount() {
+  return cooking!.ready.size + ' of ' + cooking!.version.ingredients.length + ' ready';
 }
 
 function updateTimers() {
@@ -1262,7 +1278,7 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
     if (!entry) return;
     const version = findVersion(entry.data, versionId);
     if (!version.steps.length) return;
-    cooking = { entry, version, servings: recipeServings, step: 0 };
+    cooking = { entry, version, servings: recipeServings ?? version.servings, step: 0, ready: new Set() };
     render();
     try { if ('wakeLock' in navigator) wake = await navigator.wakeLock.request('screen'); } catch { /* optional on some browsers */ }
   },
@@ -1451,6 +1467,13 @@ document.addEventListener('change', async event => {
     if (action === 'trip-picker') { shopId = field.value; boughtOpen = false; render(); return; }
     if (action === 'shop-destination') { shopDestination = field.value; render(); return; }
     if (action === 'cook-step' && cooking) { cooking.step = Number(field.value); render(); return; }
+    if (action === 'cook-ingredient' && cooking && field instanceof HTMLInputElement) {
+      const index = Number(field.value);
+      if (field.checked) cooking.ready.add(index);
+      else cooking.ready.delete(index);
+      app.querySelector('#cook-ready-count')!.textContent = cookReadyCount();
+      return;
+    }
     if (action === 'enough' || action === 'onhand') {
       updateBuyRow(field as HTMLInputElement); return;
     }
