@@ -1,4 +1,4 @@
-import { dateKey, findVersion, safeLink, totalTime, type Recipe, type Version } from './model.ts';
+import { dateKey, findVersion, safeLink, totalTime, youtubeLink, type Recipe, type Version } from './model.ts';
 
 export function html(value: unknown) {
   return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
@@ -58,6 +58,11 @@ export function times(version: Version) {
 export function sourceAnchor(source: string) {
   const safe = safeLink(source);
   return safe ? '<a href="' + html(safe) + '" target="_blank" rel="noopener noreferrer">Original recipe ↗</a>' : '';
+}
+
+export function videoAnchor(video?: string) {
+  const url = youtubeLink(video ?? '');
+  return url ? '<a href="' + html(url) + '" target="_blank" rel="noopener noreferrer">Watch on YouTube ↗</a>' : '';
 }
 
 export function dateField(value = dateKey()) {

@@ -5,6 +5,12 @@ import { findVersion, sourceKey } from '../src/model.ts';
 import { parseIngredient, scaledIngredient, servingScale } from '../src/quantities.ts';
 import { extractRecipe, recipeSource } from '../supabase/functions/import-recipe/extract.ts';
 
+test('recipe imports retain YouTube video links and discard unrelated URLs', () => {
+  const recipe = makeRecipe({ title: 'Noodles', video: { embedUrl: 'https://www.youtube-nocookie.com/embed/DGb5Vn0PkcQ?start=30' } });
+  assert.equal(recipe.video, 'https://www.youtube.com/watch?v=DGb5Vn0PkcQ&t=30');
+  assert.equal(makeRecipe({ title: 'Noodles', video: 'https://youtube.com.example.com/watch?v=DGb5Vn0PkcQ' }).video, undefined);
+});
+
 test('Codex imports keep HTTPS publisher photos and skip unsafe image links', () => {
   const valid = 'https://example.com/noodles.jpg';
   assert.equal(makeRecipe({ title: 'Noodles', image: ['javascript:alert(1)', { url: valid }] }).image, valid);

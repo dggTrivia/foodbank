@@ -7,7 +7,7 @@ export type Version = {
 };
 export type CookNote = { date: string; version: string; servings: number | null; note: string; queueId?: string };
 export type Recipe = {
-  title: string; source: string; sourceKey: string; tags: string[]; image?: string;
+  title: string; source: string; sourceKey: string; tags: string[]; image?: string; video?: string;
   favorite: boolean; shortlist: boolean; preferred: string;
   versions: Version[]; history: CookNote[];
 };
@@ -46,6 +46,21 @@ export function safeLink(value: string) {
   } catch {
     return '';
   }
+}
+
+export function youtubeLink(value: string) {
+  const safe = safeLink(value);
+  if (!safe) return '';
+  const url = new URL(safe);
+  const host = url.hostname.replace(/^www\./, '');
+  const [route, pathId] = url.pathname.split('/').slice(1);
+  const id = host === 'youtu.be' ? route
+    : ['youtube.com', 'm.youtube.com', 'youtube-nocookie.com'].includes(host)
+      ? route === 'watch' ? url.searchParams.get('v') : ['embed', 'shorts', 'live'].includes(route) ? pathId : null
+      : null;
+  if (!id || !/^[\w-]{11}$/.test(id)) return '';
+  const start = url.searchParams.get('t') ?? url.searchParams.get('start');
+  return 'https://www.youtube.com/watch?v=' + id + (start && /^\d+(?:s)?$/.test(start) ? '&t=' + start : '');
 }
 
 export function sourceKey(value: string) {

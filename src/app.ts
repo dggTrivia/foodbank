@@ -1,10 +1,10 @@
 import './style.css';
-import { blankVersion, dateKey, findVersion, labelKey, queueLimit, safeLink, shiftDate, sourceKey, tagsFrom, totalTime, weekOf,
+import { blankVersion, dateKey, findVersion, labelKey, queueLimit, safeLink, shiftDate, sourceKey, tagsFrom, totalTime, weekOf, youtubeLink,
   type Entry, type QueuedDish, type ScheduledPlan, type Recipe, type Selection, type Step, type Version } from './model.ts';
 import { combineNeeds, foodKey, ingredientsEditor, limitingScale, parseAmount, parseIngredient, scaledIngredient, servingScale, showAmount, type Need } from './quantities.ts';
 import { makeRecipe, parseBatch, stepLines } from './imports.ts';
 import { client, draft, localPreview, setupError, Store } from './store.ts';
-import { actions, button, dateField, dateLabel, examples, html, icon, option, sourceAnchor, times, toggle, versionOptions } from './ui.ts';
+import { actions, button, dateField, dateLabel, examples, html, icon, option, sourceAnchor, times, toggle, versionOptions, videoAnchor } from './ui.ts';
 import { canonicalIngredient, stapleCoverage } from './catalogue.ts';
 import { catalogueField, initCatalogueFields } from './catalogue-fields.ts';
 import { matchesRecipeTags, recipePublisher, recipeTags } from './recipe-tags.ts';
@@ -235,13 +235,14 @@ function renderRecipe() {
     + toggle('star-version', 'star', 'Select as preferred version', v.id === recipe.preferred)
     + button('new-version', 'New version') + button('edit-recipe', 'Edit recipe') + button('print-recipe', 'Print version')
     + (recipe.versions.length > 1 ? button('compare', 'Compare with original') : '') + '</div>'
-    + times(v) + '<div class="recipe-tools tight"><label>Portions <input id="servings" type="number" min="0.1" max="1000" step="any" value="' + html(servings) + '"'
+    + times(v) + (recipe.source || recipe.video ? '<div class="row-actions recipe-links">' + sourceAnchor(recipe.source) + videoAnchor(recipe.video) + '</div>' : '')
+    + '<div class="recipe-tools tight"><label>Portions <input id="servings" type="number" min="0.1" max="1000" step="any" value="' + html(servings) + '"'
     + (v.servings ? '' : ' disabled') + '></label>' + button('units', metricMode ? 'Show original units' : 'Show metric')
     + button('fit', 'Fit to what I have') + button('plan-recipe', 'Add to planner') + button('addshop', 'Add to shop')
     + button('queue-recipe', 'Add to Up Next')
     + button('start-cook', 'Start cooking', 'primary', v.steps.length ? '' : 'disabled') + '</div>'
     + (image.startsWith('https://') ? '<details class="recipe-photo"><summary>Recipe photo</summary><img loading="lazy" referrerpolicy="no-referrer" src="'
-      + html(image) + '" alt="' + html(recipe.title) + '">' + sourceAnchor(recipe.source) + '</details>' : '')
+      + html(image) + '" alt="' + html(recipe.title) + '"></details>' : '')
     + '<div class="recipe-detail"><section><h2>Ingredients</h2>'
     + (v.ingredients.length ? '<ul class="ingredients">' + v.ingredients.map(item => {
       const result = scaledIngredient(item, scale, metricMode);
@@ -250,7 +251,7 @@ function renderRecipe() {
     }).join('') + '</ul>' : '<p>Ingredients haven’t been added yet.</p>')
     + '</section><section><h2>Steps</h2>'
     + (v.steps.length ? renderSteps(v) : '<p>Add the source directions or a reviewed Codex draft.</p>')
-    + '<div class="row-actions">' + button('made', 'Made it') + sourceAnchor(recipe.source) + '</div>'
+    + '<div class="row-actions">' + button('made', 'Made it') + '</div>'
     + (recipe.history.length ? '<h2 class="minor-head">Cooking notes</h2>' + recipe.history.slice(0, 5).map(log =>
       '<p class="history"><strong>' + html(dateLabel(log.date) + ' · ' + log.version) + '</strong>' + (log.note ? '<br>' + html(log.note) : '') + '</p>').join('') : '')
     + '</section></div>';
@@ -548,6 +549,7 @@ function recipeForm(entry?: Entry<'recipe'>, copyVersion = false, initial?: Reci
   const general = !copyVersion
     ? '<label>Recipe name<input required name="title" maxlength="180" value="' + html(recipe?.title) + '"></label>'
       + '<label>Source link<input type="url" name="source" value="' + html(recipe?.source) + '"></label>'
+      + '<label>YouTube video link <small>Optional</small><input type="url" name="video" value="' + html(recipe?.video) + '"></label>'
       + '<label>Photo URL <small>Optional HTTPS link to the recipe image.</small><input type="url" name="image" value="' + html(recipe?.image) + '"></label>'
       + '<label>Tags <small>Add your own, separated by commas. FoodBank also generates tags from the recipe.</small><input name="tags" value="' + html(recipe?.tags.join(', ')) + '" placeholder="Pasta, one pot, serve hot"></label>'
     : '';
@@ -596,12 +598,14 @@ function recipeForm(entry?: Entry<'recipe'>, copyVersion = false, initial?: Reci
       const source = copyVersion ? recipe!.source : safeLink(text(data, 'source'));
       if (!copyVersion && text(data, 'source') && !source) throw new Error('Enter a valid web address.');
       const image = copyVersion ? recipe!.image : safeLink(text(data, 'image'));
+      const video = copyVersion ? recipe!.video : youtubeLink(text(data, 'video'));
+      if (!copyVersion && text(data, 'video') && !video) throw new Error('Enter a link to a YouTube video.');
       if (!copyVersion && text(data, 'image') && !image?.startsWith('https://')) throw new Error('Use an HTTPS address for the photo.');
       const key = sourceKey(source);
       if (key && store!.all('recipe').some(item => item.id !== entry?.id && item.data.sourceKey === key)) {
         throw new Error('This link already belongs to a saved recipe.');
       }
-      const next: Recipe = { title: copyVersion ? recipe!.title : text(data, 'title'), source, sourceKey: key, image: image || undefined,
+      const next: Recipe = { title: copyVersion ? recipe!.title : text(data, 'title'), source, sourceKey: key, image: image || undefined, video: video || undefined,
         tags: copyVersion ? recipe!.tags : tagsFrom(text(data, 'tags').split(',')), preferred: recipe?.preferred ?? updated.id,
         favorite: recipe?.favorite ?? false, shortlist: recipe?.shortlist ?? false, history: recipe?.history ?? [],
         versions: recipe ? (copyVersion ? [...recipe.versions, updated] : recipe.versions.map(item => item.id === v.id ? updated : item)) : [updated] };
@@ -668,6 +672,7 @@ function importPreview(incoming: Recipe[]) {
       + (duplicate ? 'disabled' : 'checked') + '><strong>' + html(recipe.title) + '</strong>' + (duplicate ? ' · ' + duplicate : '') + '</label>'
       + '<p>' + html([v.servings ? v.servings + ' servings' : 'Servings need review', v.ingredients.length + ' ingredients', v.steps.length + ' steps'].join(' · ')) + '</p>'
       + '<p>' + html([recipePublisher(recipe.source), ...recipeTags(recipe, v)].filter(Boolean).join(' · ')) + '</p>'
+      + (recipe.video ? '<p>' + videoAnchor(recipe.video) + '</p>' : '')
       + (safeLink(recipe.image ?? '').startsWith('https://') ? '<a class="preview-photo" href="' + html(recipe.image)
         + '" target="_blank" rel="noopener noreferrer">View photo ↗</a>' : '')
       + '<details><summary>Review ingredients and steps</summary><ul>' + v.ingredients.map(item => {

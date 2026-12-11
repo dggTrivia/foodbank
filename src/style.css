@@ -178,6 +178,7 @@ label { display: grid; gap: 5px; font-size: .91rem; font-weight: 600; min-width:
 .times dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
 .recipe-detail { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: 34px; }
 .recipe-photo { margin: 0 0 18px; }
+.recipe-links { margin: 0 0 16px; gap: 8px 16px; }
 .recipe-photo summary { width: fit-content; color: var(--accent); cursor: pointer; }
 .recipe-photo img { display: block; width: auto; max-width: 100%; max-height: 360px; margin: 8px 0 4px; border-radius: 10px; object-fit: contain; }
 .recipe-detail h2, .review h2 { margin-bottom: 12px; }

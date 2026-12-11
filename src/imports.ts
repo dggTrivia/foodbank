@@ -1,4 +1,4 @@
-import { blankVersion, safeLink, sourceKey, tagsFrom, type Recipe, type Step } from './model.ts';
+import { blankVersion, safeLink, sourceKey, tagsFrom, youtubeLink, type Recipe, type Step } from './model.ts';
 import { parseAmount, parseIngredient } from './quantities.ts';
 
 type DataObject = Record<string, unknown>;
@@ -114,7 +114,9 @@ export function makeRecipe(input: unknown, fallbackSource = ''): Recipe {
     .flatMap(list).flatMap(item => typeof item === 'string' ? item.split(/[,\n]/) : []);
   const picture = list(row.image).map(value => clean(typeof value === 'string' ? value : object(value).url))
     .map(safeLink).find(url => url.startsWith('https://'));
-  return { title, source, sourceKey: sourceKey(source), tags: tagsFrom(tags), image: picture, favorite: false, shortlist: false, preferred: version.id, versions: [version], history: [] };
+  const video = list(row.video).flatMap(value => typeof value === 'string' ? [value] : [object(value).embedUrl, object(value).contentUrl, object(value).url])
+    .map(value => youtubeLink(clean(value))).find(Boolean);
+  return { title, source, sourceKey: sourceKey(source), tags: tagsFrom(tags), image: picture, video, favorite: false, shortlist: false, preferred: version.id, versions: [version], history: [] };
 }
 
 export function parseBatch(text: string) {
