@@ -14,6 +14,8 @@ npm run dev
 
 Open [the local preview](http://127.0.0.1:5173). Without Supabase credentials, the development server uses browser storage. **Try two examples** gives you recipes that share an onion and olive oil. Hosted builds require sign-in and have no preview mode. A preview kitchen is separate from a hosted account.
 
+Run the browser regression tests with `npx playwright install --only-shell chromium` followed by `npm run test:browser`. The tests start their own local preview and use synthetic kitchens.
+
 ## Hosted setup
 
 GitHub Free Pages requires a public publishing repository. The default site URL includes the GitHub account and repository name. The repository exposes its files and commit history, including author names and commit email addresses. Use a GitHub `noreply` address and the intended author name for this checkout before the first commit if you want to keep your personal details private. Kitchen entries and login details belong in Supabase, and exports belong in your private files. The browser bundle exposes the Supabase project URL and publishable key. [GitHub Pages publishing](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site) · [GitHub commit email settings](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address) · [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)

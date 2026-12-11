@@ -1,0 +1,178 @@
+import { expect, test, type Page } from '@playwright/test';
+
+const btn = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+const pasta = 'Tomato and garlic pasta';
+const salad = 'Lemon chickpea salad';
+
+async function examples(page: Page) {
+  await page.goto('/');
+  await btn(page, 'Try two examples').click();
+  await btn(page, 'Save selected').click();
+}
+
+async function queue(page: Page, recipe: string) {
+  await btn(page, recipe).click();
+  await btn(page, 'Add to Up Next').click();
+  await btn(page, 'Save to Up Next').click();
+}
+
+test('Up Next combines recipes and restores selected dishes and cupboard checks after reload', async ({ page }) => {
+  await examples(page);
+  await queue(page, pasta);
+  await btn(page, 'Recipes').click();
+  await queue(page, salad);
+  await btn(page, 'Select all').click();
+  await btn(page, 'Review selected (2)').click();
+  const onion = page.locator('.need').filter({ has: page.getByText('Onion', { exact: false }) }).filter({ hasText: 'Onion 2' });
+  await expect(onion).toHaveCount(1);
+  await onion.getByRole('checkbox', { name: 'Have enough' }).check();
+  const remaining = await page.locator('#buy-count').innerText();
+  await page.reload();
+  await btn(page, 'Shopping').click();
+  await btn(page, 'Resume shopping review').click();
+  await expect(onion.getByRole('checkbox', { name: 'Have enough' })).toBeChecked();
+  await expect(page.locator('#buy-count')).toHaveText(remaining);
+  await expect(page.locator('.shop-selection')).toHaveCount(2);
+  const raised = page.locator('.shop-selection').filter({ hasText: pasta }).getByRole('spinbutton', { name: 'Portions' });
+  await raised.fill('4');
+  await raised.press('Tab');
+  const recheck = page.locator('.need').filter({ hasText: 'Onion 3' }).getByRole('checkbox', { name: 'Have enough' });
+  await expect(recheck).not.toBeChecked();
+  await recheck.check();
+  await btn(page, 'Create shopping list').click();
+  await expect(page.getByRole('heading', { name: 'To buy' })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /^Onion/ })).toHaveCount(0);
+});
+
+test('adding a recipe merges compatible quantities and keeps checked items', async ({ page }) => {
+  await examples(page);
+  await btn(page, pasta).click();
+  await btn(page, 'Add to shop').click();
+  await btn(page, 'Review ingredients').click();
+  await btn(page, 'Create shopping list').click();
+  await page.getByRole('checkbox', { name: /^Pasta / }).click();
+  await btn(page, 'Add recipes').click();
+  await page.getByRole('checkbox', { name: salad, exact: true }).check();
+  await page.getByRole('dialog').getByRole('button', { name: 'Review ingredients' }).click();
+  // Simulate an interrupted save only inside this synthetic test kitchen.
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    let writes = 0;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'foodbank.local-preview.v1' && ++writes === 2) throw new Error('Test interrupted save');
+      return write.call(this, key, value);
+    };
+  });
+  await btn(page, 'Add to list').click();
+  await expect(page.getByRole('heading', { name: 'Finish saving shopping list' })).toBeVisible();
+  await page.reload();
+  await btn(page, 'Shopping').click();
+  await btn(page, 'Finish saving list').click();
+  await btn(page, 'Finish saving').click();
+  for (const name of ['Onion', 'Olive oil']) {
+    const row = page.locator('.shopping-items li').filter({ has: page.getByText(name, { exact: true }) });
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(pasta);
+    await expect(row).toContainText(salad);
+  }
+  await expect(page.locator('.bought-list')).toContainText('Picked up (1)');
+  await expect(page.locator('.shopping-items li').filter({ has: page.getByText('Onion', { exact: true }) }).locator('.grocery-qty')).toHaveText('2');
+  await expect(page.locator('.shopping-items li').filter({ has: page.getByText('Chickpeas', { exact: true }) }).locator('.grocery-qty')).toHaveText('1 can');
+});
+
+test('scaled cook resumes on the same instruction and timer after a step moves', async ({ page }) => {
+  await examples(page);
+  await btn(page, pasta).click();
+  const portions = page.getByRole('spinbutton', { name: 'Portions' });
+  await portions.fill('4');
+  await portions.press('Tab');
+  await btn(page, 'Start cooking').click();
+  await expect(page.locator('.step-amounts')).toContainText('400 g');
+  await page.getByText(/^Ingredient checklist/).click();
+  await page.locator('.cook-checklist input').first().check();
+  await page.getByRole('combobox', { name: 'Go to step' }).selectOption({ label: 'Step 3' });
+  await expect(page.locator('#current-step')).toBeFocused();
+  await btn(page, 'Start 15 min timer').click();
+  const deadline = await page.locator('[data-timer-end]').getAttribute('data-timer-end');
+  await btn(page, 'Back to recipe').click();
+  await btn(page, 'Edit instructions').click();
+  const timed = page.locator('.step-editor-card').nth(2);
+  await timed.locator('summary').click();
+  await timed.getByRole('button', { name: 'Move up' }).click();
+  await btn(page, 'Save instructions').click();
+  await page.reload();
+  await btn(page, 'Resume cooking').click();
+  await expect(page.locator('#current-step')).toHaveText('Step 2 of 3');
+  await expect(page.locator('.cook-instruction')).toContainText('Simmer for 15 minutes');
+  await expect(page.locator('#cook-ready-count')).toHaveText('1 of 5 ready');
+  await expect(page.locator('#timers')).toContainText('Step 2 timer');
+  await expect(page.locator('[data-timer-end]')).toHaveAttribute('data-timer-end', deadline!);
+});
+
+test('import preview flags missing details and cooking notes can be pinned once', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.goto('/');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await btn(page, 'Add recipe').click();
+  await page.getByRole('textbox', { name: /Codex import/ }).fill(JSON.stringify({
+    title: 'Audit soup', ingredients: ['Some salt'], steps: ['Taste the soup.'],
+  }));
+  await btn(page, 'Review import').click();
+  const issues = page.getByRole('list', { name: 'Items to review' });
+  await expect(issues).toContainText('Missing portions');
+  await expect(issues).toContainText('1 ingredient without a measured amount');
+  await expect(issues).toContainText('1 step without confirmed ingredient links');
+  await btn(page, 'Save selected').click();
+  await btn(page, 'Log cooking').click();
+  await page.getByRole('textbox', { name: 'Notes for next time' }).fill('Add lemon at the end.');
+  await page.getByRole('combobox', { name: 'Rating' }).selectOption('4.5');
+  await btn(page, 'Save cooking entry').click();
+  await btn(page, 'Pin to recipe notes').click();
+  await btn(page, 'Pin to recipe notes').click();
+  await expect(page.locator('.recipe-notes p')).toHaveText('Add lemon at the end.');
+  await btn(page, 'Start cooking').click();
+  await expect(page.locator('.cook-notes')).toContainText('Add lemon at the end.');
+});
+
+test('a kitchen backup previews and restores shopping and recipe links', async ({ page, browser }) => {
+  await examples(page);
+  await queue(page, pasta);
+  await btn(page, 'Select all').click();
+  await btn(page, 'Review selected (1)').click();
+  await btn(page, 'Create shopping list').click();
+  await btn(page, 'Recipes').click();
+  await btn(page, salad).click();
+  await btn(page, 'New version').click();
+  await page.getByRole('textbox', { name: 'Version name' }).fill('Extra lemon');
+  await btn(page, 'Save recipe').click();
+  await btn(page, 'Log cooking').click();
+  await page.getByRole('combobox', { name: 'Rating' }).selectOption('4.5');
+  await btn(page, 'Save cooking entry').click();
+  await btn(page, 'Export kitchen').click();
+  const download = page.waitForEvent('download');
+  await btn(page, 'Download JSON').click();
+  const file = await (await download).path();
+  const context = await browser.newContext();
+  try {
+    const restored = await context.newPage();
+    await restored.goto(page.url());
+    const preview = async () => {
+      await btn(restored, 'Restore backup').click();
+      await restored.getByLabel('FoodBank JSON backup').setInputFiles(file);
+      await btn(restored, 'Preview restore').click();
+    };
+    await preview();
+    await expect(restored.getByRole('dialog')).toContainText('Shopping lists 1');
+    await btn(restored, 'Restore entries').click();
+    await expect(btn(restored, pasta)).toBeVisible();
+    await btn(restored, salad).click();
+    await expect(restored.getByRole('combobox', { name: 'Version' }).getByRole('option', { name: 'Extra lemon' })).toBeAttached();
+    await expect(restored.getByRole('img', { name: '4.5 out of 5 stars' })).toBeVisible();
+    await btn(restored, 'Planner').click();
+    await expect(btn(restored, pasta)).toBeVisible();
+    await btn(restored, 'Shopping').click();
+    await expect(restored.getByRole('checkbox', { name: /^Olive oil/ })).toBeVisible();
+    await preview();
+    await expect(restored.getByRole('dialog')).toContainText('0 to add');
+  } finally { await context.close(); }
+});

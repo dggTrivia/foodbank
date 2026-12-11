@@ -10,6 +10,9 @@ import { catalogueField, initCatalogueFields } from './catalogue-fields.ts';
 import { matchesRecipeTags, recipePublisher, recipeTags } from './recipe-tags.ts';
 import { stepAmounts, suggestedStepUses } from './step-ingredients.ts';
 import { stepEditor } from './step-editor.ts';
+import { resumeStep, stepId, timerStep } from './cook-progress.ts';
+import { mergeGrocery } from './shopping-merge.ts';
+import { planRestore, readBackup } from './backup.ts';
 
 const app = document.querySelector<HTMLElement>('#app')!;
 const dialog = document.querySelector<HTMLDialogElement>('#editor')!;
@@ -43,17 +46,21 @@ let mealWeek = weekOf(dateKey());
 let plannerView: 'queue' | 'calendar' = 'queue';
 const queueSelection = new Set<string>();
 let cookingQueueId = '';
-let previousShopping: { selection: typeof selection; cupboards: typeof cupboards } | null = null;
+let previousShopping: { selection: typeof selection; cupboards: typeof cupboards; destination: string | null } | null = null;
 let selection = new Map<string, Selection>();
 let cupboards = new Map<string, { enough: boolean; amount: string }>();
 let review = false;
+type ShoppingSave = { trip: Entry<'trip'>; rows: Entry<'item'>[]; existing: boolean };
+let shoppingSave: ShoppingSave | null = null;
+let shoppingStorageKey = '';
+let lastShoppingSnapshot: string | null = null;
 let store: Store | null = null;
 let account = '';
 let busy = false;
 let noticeTimer = 0;
 type CookProgress = {
-  versionId: string; servings: number | null; step: number; ready: Record<number, string>;
-  timers: Record<number, number>; queueId: string; metric: boolean;
+  versionId: string; servings: number | null; step: number; stepId?: string; ready: Record<number, string>;
+  timers: Record<string, number>; queueId: string; metric: boolean;
 };
 let cooking: { entry: Entry<'recipe'>; version: Version; progress: CookProgress } | null = null;
 let savedCooks: Record<string, CookProgress> = {};
@@ -140,6 +147,7 @@ window.addEventListener('storage', event => {
 
 function render() {
   if (!store) return;
+  saveShoppingDraft();
   const content = cooking ? renderCooking() : page === 'Recipes'
     ? (recipeId ? renderRecipe() : renderRecipes())
     : page === 'Planner' ? renderPlanner() : page === 'Shopping' ? renderShopping() : renderStaples();
@@ -151,6 +159,7 @@ function render() {
     + '<nav aria-label="Main">' + nav + '</nav><div class="sidebar-footer"><div class="account">'
     + icon('shield') + '<span title="' + accountLabel + '">' + accountLabel + '</span></div>'
     + themePicker() + '<div class="sidebar-actions">' + button('backup', 'Export kitchen', 'quiet')
+    + button('restore-backup', 'Restore backup', 'quiet')
     + (localPreview ? '' : button('signout', 'Sign out', 'quiet')) + '</div></div></aside><main id="main" tabindex="-1">' + content + '</main></div>';
   updateTimers();
 }
@@ -301,11 +310,12 @@ function renderRecipe() {
     + (v.servings ? '' : ' disabled') + '></label>' + button('reset-servings', 'Reset portions', '', v.servings ? '' : 'disabled')
     + '</div>' + button('units', metricMode ? 'Show original units' : 'Show metric')
     + button('fit', 'Fit to what I have') + button('plan-recipe', 'Add to planner') + button('addshop', 'Add to shop')
+    + ([...selection.values()].some(pick => pick.recipeId === row.id) ? button('goto-review', 'Review ingredients') : '')
     + button('queue-recipe', 'Add to Up Next')
     + (pausedVersion ? button('resume-cook', 'Resume cooking', 'primary') + button('discard-cook', 'Discard progress', 'quiet')
       : button('start-cook', 'Start cooking', 'primary', v.steps.length ? '' : 'disabled')) + '</div>'
     + (pausedVersion ? '<p class="cook-resume">In progress · ' + html(pausedVersion.name) + ' · Step '
-      + (Math.min(savedCooks[row.id].step, pausedVersion.steps.length - 1) + 1) + ' of ' + pausedVersion.steps.length + '</p>' : '')
+      + (resumeStep(pausedVersion.steps, savedCooks[row.id].step, savedCooks[row.id].stepId) + 1) + ' of ' + pausedVersion.steps.length + '</p>' : '')
     + (image.startsWith('https://') ? '<details class="recipe-photo"><summary>Recipe photo</summary><img loading="lazy" referrerpolicy="no-referrer" src="'
       + html(image) + '" alt="' + html(recipe.title) + '"></details>' : '')
     + '<section class="recipe-notes"><div class="recipe-section-head"><h2>Recipe notes</h2><div class="row-actions">'
@@ -325,7 +335,8 @@ function renderRecipe() {
       '<div class="history"><div class="cook-summary"><strong>' + cookDate(log.date) + ' · ' + html(log.version) + '</strong>'
       + (log.rating === undefined ? '' : ratingStars(log.rating))
       + button('edit-cook-log', log.rating === undefined ? 'Add rating' : 'Edit', 'quiet', 'data-log="' + index + '"') + '</div>'
-      + (log.note ? '<p>' + html(log.note) + '</p>' : '') + '</div>').join('') : '')
+      + (log.note ? '<p>' + html(log.note) + '</p><div class="row-actions">'
+        + button('pin-cook-note', 'Pin to recipe notes', 'quiet', 'data-log="' + index + '"') + '</div>' : '') + '</div>').join('') : '')
     + '</section></div>';
 }
 
@@ -356,9 +367,11 @@ function renderPlanner() {
   const staples = new Map(store!.all('staple').map(row => [foodKey(row.data.name), row.data.status]));
   return header('Up Next', 'Line up dishes you want to cook, then review ingredients for the ones you’ll shop for together.',
     button('queue-add', icon('plus') + ' Add a dish', 'primary', queue.length >= queueLimit ? 'disabled' : '')) + tabs
+    + (previousShopping ? shoppingDraftBanner() : '')
     + (queue.length ? '<div class="queue-toolbar"><p>' + queue.length + ' of ' + queueLimit + ' dishes</p>'
-      + button('queue-all', 'Select all', 'quiet') + button('queue-clear', 'Clear selection', 'quiet')
-      + button('queue-shop', 'Review selected (' + count + ')', 'primary', count ? '' : 'disabled') + '</div>'
+      + (previousShopping ? '' :
+        button('queue-all', 'Select all', 'quiet') + button('queue-clear', 'Clear selection', 'quiet')
+        + button('queue-shop', 'Review selected (' + count + ')', 'primary', count ? '' : 'disabled')) + '</div>'
       + '<ol class="queue-list">' + queue.map((dish, index) => {
         const recipe = byId('recipe', dish.selection.recipeId);
         const version = recipe ? findVersion(recipe.data, dish.selection.versionId) : null;
@@ -370,7 +383,8 @@ function renderPlanner() {
         const meta = [version?.name, servings ? servings + ' portions' : '', dish.date ? dateLabel(dish.date, true) : ''].filter(Boolean).join(' · ');
         return '<li class="queue-dish" ' + actions(dish.id) + '><div class="queue-dish-head">'
           + '<label class="queue-check"><input type="checkbox" data-change="queue-check" aria-label="Select ' + html(name) + ' for shopping"'
-          + (queueSelection.has(dish.id) && recipe ? ' checked' : '') + (recipe ? '' : ' disabled') + '></label><div class="queue-info">'
+          + ((previousShopping ? selection.has(dish.id) : queueSelection.has(dish.id)) && recipe ? ' checked' : '')
+          + (recipe && !previousShopping ? '' : ' disabled') + '></label><div class="queue-info">'
           + (recipe ? button('queue-open', html(name), 'recipe-name queue-title') : '<strong>' + html(name) + '</strong>')
           + (meta ? '<p>' + html(meta) + '</p>' : '') + (dish.note ? '<p>' + html(dish.note) + '</p>' : '') + '</div>'
           + '<div class="row-actions queue-actions">'
@@ -425,6 +439,20 @@ function shoppingNeeds(selections = [...selection.values()]) {
   }));
 }
 
+function refreshCupboardChecks(previous: Need[]) {
+  const old = new Map(previous.map(need => [need.key, need]));
+  for (const need of shoppingNeeds()) {
+    const before = old.get(need.key);
+    const check = cupboards.get(need.key);
+    if (!check) continue;
+    if (!before) cupboards.delete(need.key);
+    else if ((need.measure?.amount ?? 0) > (before.measure?.amount ?? 0) + 1e-9
+      || (!need.measure && need.uses.length > before.uses.length)) check.enough = false;
+    old.delete(need.key);
+  }
+  for (const key of old.keys()) cupboards.delete(key);
+}
+
 function renderShopping() {
   const trips = store!.all('trip').sort((a, b) => (b.data.created ?? b.data.date).localeCompare(a.data.created ?? a.data.date));
   const active = trips.filter(trip => !trip.data.finished);
@@ -432,7 +460,9 @@ function renderShopping() {
   const available = showFinishedShops ? finished : active;
   const selected = available.find(trip => trip.id === shopId) ?? available[0];
   shopId = selected?.id ?? '';
-  if (review && selection.size) {
+  if (review && (selection.size || shoppingSave)) {
+    if (shoppingSave) return header('Finish saving shopping list', 'Retry to finish saving the same items. Items already saved will be kept.',
+      button('confirm-shop', 'Finish saving', 'primary')) + button('cancel-review', previousShopping ? 'Back to Up Next' : 'Back to shopping');
     const cards = [...selection].map(([key, selected]) => {
       const recipe = byId('recipe', selected.recipeId);
       if (!recipe) return '';
@@ -453,7 +483,8 @@ function renderShopping() {
       + '<section class="review"><h2>Check the cupboard</h2>'
       + (ingredients.length ? ingredients.map(renderNeed).join('') : '<p>These recipes have no ingredients to add yet.</p>')
       + '</section><div class="selection-bar shop-review-actions"><strong id="buy-count">' + buyCount() + '</strong>'
-      + button('cancel-review', previousShopping ? 'Back to Up Next' : 'Back to shopping') + button('confirm-shop', destination ? 'Add to list' : 'Create shopping list', 'primary') + '</div>';
+      + button('discard-review', 'Discard draft', 'quiet') + button('cancel-review', previousShopping ? 'Back to Up Next' : 'Back to shopping')
+      + button('confirm-shop', destination ? 'Add to list' : 'Create shopping list', 'primary') + '</div>';
   }
   const items = selected ? store!.all('item').filter(row => row.data.shopId === selected.id) : [];
   items.sort((a, b) => a.data.name.localeCompare(b.data.name));
@@ -469,7 +500,7 @@ function renderShopping() {
   return '<div class="shopping-screen">' + header('Shopping list', '', button('new-trip', 'New list'))
     + '<div class="tabs" aria-label="Shopping list status">' + button('active-shops', 'Active' + (active.length ? ' (' + active.length + ')' : ''), showFinishedShops ? '' : 'selected', 'aria-pressed="' + !showFinishedShops + '"')
     + button('finished-shops', 'Finished' + (finished.length ? ' (' + finished.length + ')' : ''), showFinishedShops ? 'selected' : '', 'aria-pressed="' + showFinishedShops + '"') + '</div>'
-    + (selection.size && !showFinishedShops ? '<div class="selection-bar"><strong>' + selection.size + ' recipes selected</strong>' + button('goto-review', 'Review ingredients') + '</div>' : '')
+    + shoppingDraftBanner()
     + (!showFinishedShops ? '<div class="shop-add"><form id="quick-grocery">' + catalogueField('grocery-name', 'Grocery item', 'grocery', '', 'Search or add a grocery')
       + '<button type="submit" class="button primary">Add item</button></form>'
       + button('choose-recipes', icon('book') + ' Add recipes', 'shop-recipe-button') + '</div>' : '')
@@ -517,10 +548,54 @@ function buyLabel(need: Need) {
 
 function shoppingDestination() {
   if (shopDestination === '') return undefined;
-  const chosen = byId('trip', shopDestination ?? shopId);
+  if (shopDestination === null) return activeShoppingList(shopId);
+  const chosen = byId('trip', shopDestination);
+  return chosen && !chosen.data.finished ? chosen : undefined;
+}
+
+function activeShoppingList(id: string) {
+  const chosen = byId('trip', id);
   if (chosen && !chosen.data.finished) return chosen;
   return store!.all('trip').filter(trip => !trip.data.finished)
     .sort((a, b) => (b.data.created ?? b.data.date).localeCompare(a.data.created ?? a.data.date))[0];
+}
+
+function shoppingDraftBanner() {
+  return selection.size || shoppingSave ? '<div class="selection-bar"><strong>' + selection.size + ' recipes selected</strong>'
+    + button('goto-review', shoppingSave ? 'Finish saving list' : 'Resume shopping review') + '</div>' : '';
+}
+
+function saveShoppingDraft() {
+  if (!shoppingStorageKey) return;
+  try {
+    const snapshot = selection.size || shoppingSave ? JSON.stringify({
+      selection: [...selection], cupboards: [...cupboards], destination: shopDestination, pending: shoppingSave,
+      previous: previousShopping && { selection: [...previousShopping.selection], cupboards: [...previousShopping.cupboards], destination: previousShopping.destination },
+    }) : null;
+    if (snapshot === lastShoppingSnapshot) return;
+    if (snapshot === null) localStorage.removeItem(shoppingStorageKey);
+    else localStorage.setItem(shoppingStorageKey, snapshot);
+    lastShoppingSnapshot = snapshot;
+  } catch { /* Keep the open review usable when browser storage is unavailable. */ }
+}
+
+function loadShoppingDraft() {
+  try {
+    const snapshot = localStorage.getItem(shoppingStorageKey);
+    const saved = JSON.parse(snapshot ?? 'null');
+    if (!saved) return;
+    const picks = (values: [string, Selection][]) => new Map(values.filter(([, pick]) => byId('recipe', pick.recipeId)));
+    const loaded = picks(saved.selection);
+    const stock = new Map<string, { enough: boolean; amount: string }>(saved.cupboards);
+    const previous = saved.previous && { selection: picks(saved.previous.selection),
+      cupboards: new Map<string, { enough: boolean; amount: string }>(saved.previous.cupboards), destination: saved.previous.destination };
+    selection = loaded;
+    cupboards = stock;
+    shopDestination = saved.destination;
+    shoppingSave = saved.pending;
+    previousShopping = previous;
+    lastShoppingSnapshot = snapshot;
+  } catch { /* An unreadable local draft can be replaced by a new review. */ }
 }
 
 function newShoppingTrip(title: string, picks: Selection[] = []) {
@@ -558,6 +633,7 @@ function renderCooking() {
   const state = cooking!;
   const { step: index, servings, ready, timers } = state.progress;
   const step = state.version.steps[index];
+  const currentId = stepId(step, index);
   const next = state.version.steps[index + 1];
   const scale = servingScale(state.version, servings);
   const notes = state.entry.data.notes;
@@ -567,17 +643,17 @@ function renderCooking() {
     + header(state.entry.data.title, state.version.name + (servings ? ' · ' + servings + ' portions' : ''))
     + (notes ? '<details class="cook-notes"' + (notesOpen ? ' open' : '') + '><summary>Recipe notes</summary><p>'
       + html(notes) + '</p></details>' : '')
-    + '<section class="cooking"><div class="cook-progress"><strong>Step ' + (index + 1) + ' of ' + state.version.steps.length + '</strong>'
+    + '<section class="cooking"><div class="cook-progress"><strong id="current-step" tabindex="-1">Step ' + (index + 1) + ' of ' + state.version.steps.length + '</strong>'
     + '<label><span class="sr-only">Go to step</span><select id="cook-step">' + state.version.steps.map((_, i) => option(String(i), 'Step ' + (i + 1), String(index))).join('') + '</select></label></div>'
     + (step.section ? '<h2 class="step-section">' + html(step.section) + '</h2>' : '')
     + '<p class="cook-instruction">' + html(step.text) + '</p>'
     + renderStepAmounts(state.version, step, step.uses === undefined ? suggestedStepUses(state.version)[index] : [], servings)
-    + (step.minutes ? button('start-timer', icon('clock') + (timers[index] ? ' Restart ' : ' Start ') + step.minutes + ' min timer') : '')
+    + (step.minutes ? button('start-timer', icon('clock') + (timers[currentId] ? ' Restart ' : ' Start ') + step.minutes + ' min timer') : '')
     + '<div class="cook-controls">' + button('previous-step', 'Previous', '', index === 0 ? 'disabled' : '')
     + (next ? button('next-step', 'Next step ' + icon('chevron'), 'primary') : button('made', 'Log cooking', 'primary')) + '</div>'
     + (next ? '<p class="cook-preview"><strong>Coming up</strong> ' + html(next.text) + '</p>' : '')
     + '</section><div id="timers" class="timers">' + Object.entries(timers).map(([step, end]) =>
-      '<div ' + actions(step) + '><span>Step ' + (Number(step) + 1) + ' timer</span><strong data-timer-end="' + end + '"></strong>'
+      '<div ' + actions(step) + '><span>' + cookTimerLabel(state.version, step) + '</span><strong data-timer-end="' + end + '"></strong>'
       + button('stop-timer', end <= Date.now() ? 'Dismiss' : 'Stop', 'quiet') + '</div>').join('') + '</div>'
     + (state.version.ingredients.length ? '<details class="cook-ingredients"' + (ingredientsOpen ? ' open' : '')
       + '><summary>Ingredient checklist <span id="cook-ready-count">' + cookReadyCount() + '</span></summary>'
@@ -592,13 +668,18 @@ function cookReadyCount() {
   return Object.keys(cooking!.progress.ready).length + ' of ' + cooking!.version.ingredients.length + ' ready';
 }
 
+function cookTimerLabel(version: Version | undefined, key: string) {
+  const index = timerStep(version?.steps ?? [], key);
+  return index >= 0 && version?.steps[index] ? 'Step ' + (index + 1) + ' timer' : 'Timer from an earlier step';
+}
+
 function updateTimers() {
   const now = Date.now();
   for (const [recipe, progress] of Object.entries(savedCooks)) {
     for (const [step, end] of Object.entries(progress.timers)) {
       if (end > lastTimerCheck && end <= now) {
-        const title = byId('recipe', recipe)?.data.title;
-        if (title) message(title + ' · Step ' + (Number(step) + 1) + ' timer is done.');
+        const entry = byId('recipe', recipe);
+        if (entry) message(entry.data.title + ' · ' + cookTimerLabel(cookingVersion(entry, progress), step) + ' is done.');
       }
     }
   }
@@ -660,21 +741,35 @@ function instructionsField(version: Version) {
 function editedSteps(previous: Version, input: string, newIndexes?: (number | undefined)[]): Step[] {
   const lines = input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const retained = new Set<number>();
+  const matches = lines.map((line, index) => {
+    if (previous.steps[index]?.text !== line) return -1;
+    retained.add(index);
+    return index;
+  });
+  lines.forEach((line, index) => {
+    if (matches[index] >= 0) return;
+    const match = previous.steps.findIndex((step, position) => step.text === line && !retained.has(position));
+    if (match >= 0) { matches[index] = match; retained.add(match); }
+  });
   return lines.flatMap((line, index): Step[] => {
-    let match = previous.steps[index]?.text === line && !retained.has(index) ? index : -1;
-    if (match === -1) match = previous.steps.findIndex((step, original) => step.text === line && !retained.has(original));
+    const match = matches[index] >= 0 ? matches[index] : previous.steps.length === lines.length && !retained.has(index) ? index : -1;
     if (match === -1) {
-      const section = previous.steps.length === lines.length ? previous.steps[index]?.section : undefined;
-      return stepLines(line).map(step => ({ ...step, section }));
+      return stepLines(line).map(step => ({ ...step, id: crypto.randomUUID() }));
     }
-    retained.add(match);
-    const step = previous.steps[match];
+    const original = previous.steps[match];
+    const step = { ...original, id: stepId(original, match) };
+    if (original.text !== line) {
+      const parsed = stepLines(line)[0];
+      if (!parsed) return [];
+      step.text = parsed.text;
+      step.minutes = parsed.minutes ?? (stepLines(original.text)[0]?.minutes ? undefined : original.minutes);
+    }
     if (!newIndexes || !step.uses) return [step];
     const uses = step.uses.flatMap(use => {
       const ingredient = newIndexes[use.ingredient];
       return ingredient === undefined ? [] : [{ ...use, ingredient }];
     });
-    return [{ ...step, uses: uses.length ? uses : undefined }];
+    return [{ ...step, uses }];
   }).slice(0, 130);
 }
 
@@ -737,6 +832,7 @@ function recipeForm(entry?: Entry<'recipe'>, copyVersion = false, initial?: Reci
       if (!next.title) throw new Error('Give this recipe a title.');
       const result = entry ? { ...entry, data: next } : draft('recipe', next);
       await (entry ? store!.update(result) : store!.insert([result]));
+      if (entry && !copyVersion) migrateCookSteps(entry.id, v);
       openRecipe(result.id, updated.id);
       message(copyVersion ? 'Version saved.' : 'Recipe saved.');
     });
@@ -793,10 +889,20 @@ function importPreview(incoming: Recipe[]) {
   editor('Review recipe import', (rows.length > 1 ? '<div class="row-actions">'
     + button('import-select-all', 'Select all') + button('import-clear', 'Clear selection') + '</div>' : '') + rows.map(({ recipe, index, duplicate }) => {
     const v = findVersion(recipe);
+    const unmeasured = v.ingredients.filter(item => !item.optional && item.amount === null).length;
+    const missingLinks = v.steps.filter(step => step.uses === undefined).length;
+    const issues = [!v.servings ? 'Missing portions' : '', !v.ingredients.length ? 'No ingredient list' : '',
+      unmeasured ? unmeasured + (unmeasured === 1 ? ' ingredient without a measured amount' : ' ingredients without measured amounts') : '',
+      !v.steps.length ? 'No instructions' : '',
+      missingLinks ? missingLinks + (missingLinks === 1 ? ' step without confirmed ingredient links' : ' steps without confirmed ingredient links') : ''].filter(Boolean);
     return '<section class="import-preview"><label class="checkline"><input type="checkbox" name="include" value="' + index + '" '
       + (duplicate ? 'disabled' : 'checked') + '><strong>' + html(recipe.title) + '</strong>' + (duplicate ? ' · ' + duplicate : '') + '</label>'
       + '<p>' + html([v.servings ? v.servings + ' servings' : 'Servings need review', v.ingredients.length + ' ingredients', v.steps.length + ' steps'].join(' · ')) + '</p>'
       + '<p>' + html([recipePublisher(recipe.source), ...recipeTags(recipe, v)].filter(Boolean).join(' · ')) + '</p>'
+      + (!v.servings && !duplicate ? '<label>Portions for ' + html(recipe.title) + '<input type="number" name="portions-' + index
+        + '" min="0.1" max="1000" step="any" placeholder="Add if known"></label>' : '')
+      + (issues.length && !duplicate ? '<ul class="import-issues" aria-label="Items to review">'
+        + issues.map(issue => '<li>' + html(issue) + '</li>').join('') + '</ul>' : '')
       + (recipe.video ? '<p>' + videoAnchor(recipe.video) + '</p>' : '')
       + (safeLink(recipe.image ?? '').startsWith('https://') ? '<a class="preview-photo" href="' + html(recipe.image)
         + '" target="_blank" rel="noopener noreferrer">View photo ↗</a>' : '')
@@ -807,12 +913,50 @@ function importPreview(incoming: Recipe[]) {
         return '<li>' + html(item.raw || [original, item.name].filter(Boolean).join(' ')) + note + '</li>';
       }).join('') + '</ul>' + renderSteps(v) + '</details></section>';
   }).join(''), 'Save selected', async data => {
-    const entries = rows.filter(row => !row.duplicate && data.getAll('include').includes(String(row.index))).map(row => draft('recipe', row.recipe));
+    const entries = rows.filter(row => !row.duplicate && data.getAll('include').includes(String(row.index))).map(({ recipe, index }) => {
+      const version = findVersion(recipe);
+      version.servings ??= number(data, 'portions-' + index);
+      return draft('recipe', recipe);
+    });
     if (!entries.length) throw new Error('Choose at least one new recipe.');
     await store!.insert(entries);
     if (entries.length === 1) openRecipe(entries[0].id);
     else { filter = 'Not cooked yet'; navigate('Recipes'); }
     message(entries.length === 1 ? 'Recipe imported.' : entries.length + ' recipes imported.');
+  });
+}
+
+function restoreBackup() {
+  const current = store!;
+  editor('Restore kitchen backup', '<label>FoodBank JSON backup<input type="file" name="backup" accept=".json,application/json" required></label>'
+    + '<p>Preview which entries will be added. Existing entries keep their current data.</p>', 'Preview restore', async data => {
+    const file = data.get('backup');
+    if (!(file instanceof File) || !file.size || file.size > 10_000_000) throw new Error('Choose a FoodBank backup under 10 MB.');
+    const incoming = readBackup(await file.text());
+    await current.load();
+    const plan = await planRestore(incoming, current.entries, current.queueKey);
+    const counts = [
+      ['Recipes', plan.entries.filter(row => row.kind === 'recipe').length],
+      ['Staples', plan.entries.filter(row => row.kind === 'staple').length],
+      ['Planner entries', plan.entries.filter(row => row.kind === 'plan').length],
+      ['Shopping lists', plan.entries.filter(row => row.kind === 'trip').length],
+      ['Groceries', plan.entries.filter(row => row.kind === 'item').length],
+    ] as const;
+    const summary = '<p>' + plan.entries.length + ' to add · ' + plan.skipped + ' skipped</p>' + (plan.entries.length
+      ? '<ul>' + counts.filter(([, count]) => count).map(([label, count]) => '<li>' + label + ' ' + count + '</li>').join('') + '</ul>' : '')
+      + (plan.skippedLinks ? '<p>' + plan.skippedLinks + ' planner or shopping links could not be matched to a recipe version.</p>' : '')
+      + '<p>Entries already in this kitchen and entries with missing references are skipped. An existing Up Next queue is kept.</p>';
+    editor('Review kitchen restore', summary, plan.entries.length ? 'Restore entries' : 'Done', async () => {
+      if (!plan.entries.length) return;
+      await current.load();
+      const latest = await planRestore(incoming, current.entries, current.queueKey);
+      const inspected = new Set(plan.entries.map(row => row.id));
+      if (latest.entries.some(row => !inspected.has(row.id))) throw new Error('Your kitchen changed. Open Restore backup again to review the updated preview.');
+      if (latest.entries.length) await current.insert(latest.entries);
+      navigate('Recipes');
+      message(latest.entries.length ? latest.entries.length + ' kitchen entries restored.' : 'These entries are already in your kitchen.');
+    });
+    return false;
   });
 }
 
@@ -837,13 +981,14 @@ function chooseRecipes() {
     'Review ingredients', data => {
       const picked = new Set(data.getAll('recipe'));
       if (!picked.size) throw new Error('Select at least one recipe.');
+      const before = shoppingNeeds();
       for (const [id, value] of selection) if (!picked.has(value.recipeId)) selection.delete(id);
       for (const recipe of recipes) if (picked.has(recipe.id) && ![...selection.values()].some(item => item.recipeId === recipe.id)) {
         const v = findVersion(recipe.data);
         selection.set(recipe.id, { recipeId: recipe.id, versionId: v.id, servings: v.servings });
       }
-      review = true;
-      navigate('Shopping');
+      refreshCupboardChecks(before);
+      openShoppingReview();
     });
 }
 
@@ -904,7 +1049,14 @@ function restoreShoppingDraft() {
   if (!previousShopping) return;
   selection = previousShopping.selection;
   cupboards = previousShopping.cupboards;
+  shopDestination = previousShopping.destination;
   previousShopping = null;
+}
+
+function openShoppingReview() {
+  if (shopDestination === null) shopDestination = shoppingDestination()?.id ?? '';
+  review = true;
+  navigate('Shopping');
 }
 
 function planEditor(entry?: Entry<'plan'> & { data: ScheduledPlan }, date?: string) {
@@ -968,6 +1120,8 @@ async function start() {
     await store?.load();
     cookingStorageKey = 'foodbank.cooking.v1.' + cookingOwner;
     savedCooks = readSavedCooks();
+    shoppingStorageKey = 'foodbank.shopping.v1.' + cookingOwner;
+    loadShoppingDraft();
     render();
   } catch (error) { signInScreen(errorText(error)); }
 }
@@ -1035,6 +1189,22 @@ function ingredientSignature(version: Version, index: number) {
   return item ? JSON.stringify([item.name, item.amount, item.unit, item.note, item.optional]) : undefined;
 }
 
+function identifyCookSteps(version: Version, progress: CookProgress) {
+  const step = version.steps[progress.step];
+  if (!progress.stepId && step) progress.stepId = stepId(step, progress.step);
+  progress.timers = Object.fromEntries(Object.entries(progress.timers).map(([key, end]) => {
+    const index = Number(key);
+    return [/^\d+$/.test(key) && version.steps[index] ? stepId(version.steps[index], index) : key, end];
+  }));
+}
+
+function migrateCookSteps(id: string, previous: Version) {
+  const progress = savedCooks[id];
+  if (progress?.versionId !== previous.id) return;
+  identifyCookSteps(previous, progress);
+  saveCook(id, progress);
+}
+
 async function beginCooking(entry: Entry<'recipe'>, version: Version, progress: CookProgress) {
   recipeId = entry.id;
   page = 'Recipes';
@@ -1042,9 +1212,15 @@ async function beginCooking(entry: Entry<'recipe'>, version: Version, progress: 
   recipeServings = progress.servings;
   cookingQueueId = progress.queueId;
   metricMode = progress.metric;
-  progress.step = Math.min(Math.max(progress.step, 0), version.steps.length - 1);
-  progress.ready = Object.fromEntries(Object.entries(progress.ready)
-    .filter(([index, signature]) => ingredientSignature(version, Number(index)) === signature));
+  identifyCookSteps(version, progress);
+  progress.step = resumeStep(version.steps, progress.step, progress.stepId);
+  progress.stepId = stepId(version.steps[progress.step], progress.step);
+  const signatures = version.ingredients.map((_, index) => ingredientSignature(version, index));
+  progress.ready = Object.fromEntries(Object.entries(progress.ready).flatMap(([index, signature]) => {
+    const first = signatures.indexOf(signature);
+    const match = signatures[Number(index)] === signature ? Number(index) : first === signatures.lastIndexOf(signature) ? first : -1;
+    return match < 0 ? [] : [[match, signature]];
+  }));
   cooking = { entry, version, progress };
   saveCook(entry.id, progress);
   render();
@@ -1055,8 +1231,10 @@ async function beginCooking(entry: Entry<'recipe'>, version: Version, progress: 
 function moveCookStep(step: number) {
   if (!cooking || !cooking.version.steps[step]) return;
   cooking.progress.step = step;
+  cooking.progress.stepId = stepId(cooking.version.steps[step], step);
   saveCook(cooking.entry.id, cooking.progress);
   render();
+  app.querySelector<HTMLElement>('#current-step')?.focus();
 }
 
 function stopCooking() {
@@ -1088,25 +1266,56 @@ function fitRecipe(version: Version) {
 }
 
 async function confirmShopping() {
-  const destination = shoppingDestination();
-  const trip = destination ?? newShoppingTrip('Recipe shop', [...selection.values()]);
-  const rows = shoppingNeeds().flatMap(need => {
-    const amount = remainingAmount(need);
-    if (amount !== null && amount <= 1e-9) return [];
-    return [draft('item', { name: need.name, quantity: amount === null ? ''
-      : showAmount(amount, need.measure!.unit, need.measure!.approximate), sources: need.sources, checked: false, shopId: trip.id })];
-  });
-  if (rows.length || (!destination && !previousShopping)) await store!.insert(destination ? rows : [trip, ...rows]);
+  await store!.load();
+  if (!shoppingSave) {
+    const destination = shoppingDestination();
+    if (shopDestination && destination?.id !== shopDestination) {
+      shopDestination = '';
+      render();
+      throw new Error('That shopping list is no longer active. Choose a destination and try again.');
+    }
+    const trip = destination ?? newShoppingTrip('Recipe shop', [...selection.values()]);
+    const rows = shoppingNeeds().flatMap(need => {
+      const amount = remainingAmount(need);
+      if (amount !== null && amount <= 1e-9) return [];
+      const measure = amount !== null && need.measure ? { ...need.measure, amount } : null;
+      const id = crypto.randomUUID();
+      return [draft('item', { name: need.name, measure, quantity: measure ? showAmount(measure.amount, measure.unit, measure.approximate) : '',
+        sources: need.sources, checked: false, shopId: trip.id, shoppingBatches: [id] }, id)];
+    });
+    shoppingSave = { trip, rows, existing: !!destination };
+    saveShoppingDraft();
+  }
+  const { trip, rows, existing } = shoppingSave;
+  try {
+    if (rows.length && !existing && !byId('trip', trip.id)) await store!.insert([trip, ...rows]);
+    if (rows.length && existing) {
+      if (byId('trip', trip.id)?.data.finished !== undefined || !byId('trip', trip.id)) {
+        throw new Error('The destination is no longer active. Reopen that list before adding the remaining groceries.');
+      }
+      for (const row of rows) {
+        const items = store!.all('item').filter(item => item.data.shopId === trip.id);
+        if (items.some(item => item.id === row.id || item.data.shoppingBatches?.includes(row.id))) continue;
+        const match = items.map(item => ({ item, data: mergeGrocery(item.data, row.data) })).find(candidate => candidate.data);
+        if (match?.data) await store!.update({ ...match.item, data: match.data });
+        else await store!.insert([row]);
+      }
+    }
+  } catch (error) {
+    render();
+    throw error;
+  }
+  shoppingSave = null;
+  shopDestination = null;
   selection.clear();
   cupboards.clear();
   if (previousShopping) queueSelection.clear();
   restoreShoppingDraft();
   review = false;
-  shopDestination = null;
   showFinishedShops = false;
-  if (rows.length || destination) shopId = trip.id;
+  if (rows.length || existing) shopId = trip.id;
   navigate('Shopping');
-  message(rows.length ? (destination ? 'Ingredients added to ' + trip.data.title + '.' : 'Shopping list created.') : 'You already have everything for these recipes.');
+  message(rows.length ? (existing ? 'Ingredients added to ' + trip.data.title + '.' : 'Shopping list created.') : 'You already have everything for these recipes.');
 }
 
 function refreshNeeds() {
@@ -1173,6 +1382,7 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
       const updated = { ...version, steps: steps.read(form) };
       const versions = row.data.versions.map(item => item.id === version.id ? updated : item);
       await store!.update({ ...row, data: { ...row.data, versions } });
+      migrateCookSteps(row.id, version);
       render();
       dialog.close();
       app.querySelector<HTMLButtonElement>('[data-action="edit-instructions"]')?.focus();
@@ -1222,35 +1432,65 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
     const log = row?.data.history[Number(target.dataset.log)];
     if (row && log) saveFoodLog(row, { name: log.version }, log.servings, log);
   },
+  'pin-cook-note': async target => {
+    const row = byId('recipe', recipeId);
+    const note = row?.data.history[Number(target.dataset.log)]?.note.trim();
+    if (!row || !note) return;
+    const existing = row.data.notes?.trim() ?? '';
+    if (('\n\n' + existing + '\n\n').includes('\n\n' + note + '\n\n')) {
+      message('This note is already in your recipe notes.');
+      return;
+    }
+    const notes = [existing, note].filter(Boolean).join('\n\n');
+    if (notes.length > 10000) throw new Error('Shorten your recipe notes before pinning another entry.');
+    await store!.update({ ...row, data: { ...row.data, notes } });
+    render();
+    app.querySelector<HTMLButtonElement>('[data-action="edit-recipe-notes"]')?.focus();
+    message('Pinned to recipe notes.');
+  },
   addshop: (_, id) => {
+    if (shoppingSave || previousShopping) { navigate('Shopping'); return; }
     const row = byId('recipe', id || recipeId);
     if (!row) return;
     const isOpen = row.id === recipeId;
     const version = findVersion(row.data, isOpen ? versionId : undefined);
+    const before = shoppingNeeds();
     selection.set(row.id, { recipeId: row.id, versionId: version.id, servings: isOpen ? recipeServings ?? version.servings : version.servings });
+    refreshCupboardChecks(before);
     render();
     message(row.data.title + ' selected for shopping.');
   },
   'choose-recipes': chooseRecipes,
-  'goto-review': () => { review = true; navigate('Shopping'); },
+  'goto-review': openShoppingReview,
   'cancel-review': () => {
-    review = false; shopDestination = null;
-    if (previousShopping) { restoreShoppingDraft(); plannerView = 'queue'; navigate('Planner'); }
+    review = false;
+    if (previousShopping) { plannerView = 'queue'; navigate('Planner'); }
     else render();
   },
+  'discard-review': () => editor('Discard shopping review?', '<p>This clears the selected recipes and cupboard checks for this draft.</p>', 'Discard draft', () => {
+    selection.clear();
+    cupboards.clear();
+    shopDestination = null;
+    restoreShoppingDraft();
+    review = false;
+    render();
+  }),
   'remove-selection': (_, id) => {
+    const before = shoppingNeeds();
     selection.delete(id);
+    refreshCupboardChecks(before);
     if (previousShopping) {
       queueSelection.delete(id);
       if (!selection.size) {
-        restoreShoppingDraft();
         shopDestination = null;
+        restoreShoppingDraft();
         review = false;
         plannerView = 'queue';
         navigate('Planner');
         return;
       }
     }
+    if (!selection.size) { cupboards.clear(); shopDestination = null; review = false; }
     render();
   },
   'confirm-shop': confirmShopping,
@@ -1259,6 +1499,7 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
   'finish-shop': async () => {
     const trip = byId('trip', shopId);
     if (!trip || trip.data.finished) return;
+    if (shoppingSave?.trip.id === trip.id) throw new Error('Finish saving the groceries before closing this list.');
     const left = store!.all('item').filter(row => row.data.shopId === trip.id && !row.data.checked).length;
     const finish = async () => {
       await store!.update({ ...trip, data: { ...trip.data, finished: dateKey() } });
@@ -1297,7 +1538,9 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
     + button('remove-item', 'Remove item', 'quiet', actions(id)), 'Save item', async data => {
     const name = canonicalIngredient(text(data, 'name'));
     if (!name) throw new Error('Enter an item name.');
-    await store!.update({ ...row, data: { ...row.data, name, quantity: text(data, 'quantity') } });
+    const quantity = text(data, 'quantity');
+    const measure = name === row.data.name && quantity === row.data.quantity ? row.data.measure : undefined;
+    await store!.update({ ...row, data: { ...row.data, name, quantity, measure } });
     render();
     });
   },
@@ -1338,9 +1581,10 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
   'queue-all': () => { for (const dish of activeQueue()) if (byId('recipe', dish.selection.recipeId)) queueSelection.add(dish.id); render(); },
   'queue-clear': () => { queueSelection.clear(); render(); },
   'queue-shop': () => {
+    if (shoppingSave || previousShopping) { review = true; navigate('Shopping'); return; }
     const picked = activeQueue().filter(dish => queueSelection.has(dish.id) && byId('recipe', dish.selection.recipeId));
     if (!picked.length) return;
-    previousShopping ??= { selection, cupboards };
+    previousShopping = { selection, cupboards, destination: shopDestination };
     selection = new Map(picked.map(dish => [dish.id, { ...dish.selection }]));
     cupboards = new Map();
     shopDestination = '';
@@ -1352,12 +1596,13 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
   'next-week': () => { mealWeek = shiftDate(mealWeek, 7); render(); },
   'this-week': () => { mealWeek = weekOf(dateKey()); render(); },
   'shop-week': () => {
-    restoreShoppingDraft();
+    if (shoppingSave || previousShopping) { review = true; navigate('Shopping'); return; }
     shopDestination = null;
+    const before = shoppingNeeds();
     const rows = store!.scheduledPlans().filter(row => row.data.date >= mealWeek && row.data.date <= shiftDate(mealWeek, 6));
     for (const row of rows) selection.set(row.id, { ...row.data.selection });
-    review = true;
-    navigate('Shopping');
+    refreshCupboardChecks(before);
+    openShoppingReview();
   },
   'start-cook': () => {
     const entry = byId('recipe', recipeId);
@@ -1386,17 +1631,17 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
   'previous-step': () => { if (cooking) moveCookStep(cooking.progress.step - 1); },
   'start-timer': () => {
     if (!cooking) return;
-    const { entry, progress } = cooking;
+    const { entry, progress, version } = cooking;
     const minutes = cooking.version.steps[progress.step].minutes;
     if (!minutes) return;
-    progress.timers[progress.step] = Date.now() + minutes * 60_000;
+    progress.timers[stepId(version.steps[progress.step], progress.step)] = Date.now() + minutes * 60_000;
     saveCook(entry.id, progress);
     render();
     app.querySelector<HTMLButtonElement>('[data-action="start-timer"]')?.focus();
   },
   'stop-timer': (_, id) => {
     if (!cooking) return;
-    delete cooking.progress.timers[Number(id)];
+    delete cooking.progress.timers[id];
     saveCook(cooking.entry.id, cooking.progress);
     render();
   },
@@ -1409,6 +1654,7 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }),
+  'restore-backup': restoreBackup,
   signout: async () => {
     const { error } = await client!.auth.signOut();
     if (error) throw error;
@@ -1416,6 +1662,11 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
     selection.clear();
     cupboards.clear();
     previousShopping = null;
+    shoppingSave = null;
+    shoppingStorageKey = '';
+    lastShoppingSnapshot = null;
+    shopDestination = null;
+    review = false;
     queueSelection.clear();
     savedCooks = {};
     cookingStorageKey = '';
@@ -1470,7 +1721,7 @@ document.addEventListener('submit', async event => {
       const name = text(data, 'name');
       if (!name) throw new Error('Enter an item name.');
       const ingredient = parseIngredient(name);
-      const trip = shoppingDestination() ?? newShoppingTrip('Groceries');
+      const trip = activeShoppingList(shopId) ?? newShoppingTrip('Groceries');
       const item = draft('item', { name: canonicalIngredient(ingredient.amount === null ? name : ingredient.name),
         quantity: ingredient.amount === null ? '' : showAmount(ingredient.amount, ingredient.unit), sources: [], checked: false, shopId: trip.id });
       await store.insert(trip.revision ? [item] : [trip, item]);
@@ -1506,6 +1757,7 @@ function updateBuyRow(field: HTMLInputElement) {
     if (amount) amount.disabled = current.enough;
   } else current.amount = field.value;
   cupboards.set(key, current);
+  saveShoppingDraft();
   const need = shoppingNeeds().find(entry => entry.key === key);
   const result = row.querySelector('[data-buy]');
   if (need && result) result.textContent = buyLabel(need);
@@ -1589,6 +1841,7 @@ document.addEventListener('change', async event => {
     if (action === 'selection-version' || action === 'selection-servings') {
       const value = selection.get(id);
       if (!value) return;
+      const before = shoppingNeeds();
       if (action === 'selection-version') {
         value.versionId = field.value;
         value.servings = findVersion(byId('recipe', value.recipeId)!.data, field.value).servings;
@@ -1599,6 +1852,8 @@ document.addEventListener('change', async event => {
         if (servings && servings > 0 && servings <= 1000) value.servings = servings;
         field.value = String(value.servings ?? '');
       }
+      refreshCupboardChecks(before);
+      saveShoppingDraft();
       refreshNeeds(); return;
     }
     if (action === 'plan-recipe-choice') { selectFields(field.form!); return; }

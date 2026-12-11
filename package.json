@@ -5,13 +5,15 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
-    "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.ts"
+    "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.ts",
+    "test:browser": "playwright test"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.89.0"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.0",
     "typescript": "5.9.3",
-    "vite": "7.2.7"
+    "vite": "7.3.8"
   }
 }

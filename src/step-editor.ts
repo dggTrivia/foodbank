@@ -3,6 +3,7 @@ import type { Step, Version } from './model.ts';
 import { parseAmount, scaledIngredient } from './quantities.ts';
 import { suggestedStepUses } from './step-ingredients.ts';
 import { html, option } from './ui.ts';
+import { stepId } from './cook-progress.ts';
 
 type Use = NonNullable<Step['uses']>[number];
 const control = (action: string, label: string) =>
@@ -99,8 +100,14 @@ export function stepEditor(version: Version) {
   function read(form: HTMLFormElement): Step[] {
     return [...form.querySelectorAll<HTMLDetailsElement>('.step-editor-card')].flatMap((row, index) => {
       const instruction = row.querySelector<HTMLTextAreaElement>('[data-instruction]')!.value.trim();
-      const original = row.dataset.original ? version.steps[Number(row.dataset.original)] : undefined;
-      if (!instruction) return [];
+      const originalIndex = row.dataset.original ? Number(row.dataset.original) : -1;
+      const original = version.steps[originalIndex];
+      if (!instruction && !original && !row.querySelector('.step-ingredient-editor')) return [];
+      if (!instruction) {
+        row.open = true;
+        row.querySelector('textarea')?.focus();
+        throw new Error('Enter an instruction for step ' + (index + 1) + ', or remove the step.');
+      }
       const uses: Use[] = [];
       for (const link of row.querySelectorAll('.step-ingredient-editor')) {
         const ingredient = link.querySelector<HTMLSelectElement>('[data-ingredient]')!.value;
@@ -111,7 +118,7 @@ export function stepEditor(version: Version) {
           link.querySelector(ingredient ? 'input' : 'select')?.focus();
           throw new Error('Step ' + (index + 1) + ' needs an ingredient and a share between 0 and 1. Leave the share blank for all of it.');
         }
-        if (uses.some(use => use.ingredient === Number(ingredient))) {
+        if (row.dataset.linksChanged && uses.some(use => use.ingredient === Number(ingredient))) {
           row.open = true;
           throw new Error('Choose each ingredient only once in step ' + (index + 1) + '.');
         }
@@ -120,6 +127,7 @@ export function stepEditor(version: Version) {
       const parsed = stepLines({ text: instruction })[0];
       const previousDuration = original && stepLines({ text: original.text })[0]?.minutes;
       return [{
+        id: original ? stepId(original, originalIndex) : crypto.randomUUID(),
         text: instruction,
         section: original?.section,
         minutes: original?.text === instruction ? original.minutes : parsed?.minutes ?? (previousDuration ? undefined : original?.minutes),

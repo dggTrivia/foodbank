@@ -47,7 +47,7 @@ export class Store {
     else await this.insert([draft('plan', { queue }, this.queueKey)]);
   }
 
-  private get queueKey() {
+  get queueKey() {
     return this.owner ?? '00000000-0000-4000-8000-000000000001';
   }
 

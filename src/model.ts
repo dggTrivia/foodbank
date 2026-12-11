@@ -1,5 +1,5 @@
 export type Ingredient = { name: string; amount: number | null; unit: string; note?: string; optional?: boolean; raw?: string };
-export type Step = { text: string; section?: string; minutes?: number; uses?: { ingredient: number; fraction?: number }[] };
+export type Step = { id?: string; text: string; section?: string; minutes?: number; uses?: { ingredient: number; fraction?: number }[] };
 export type Version = {
   id: string; name: string; servings: number | null;
   prep: number | null; cook: number | null; total: number | null;
@@ -17,7 +17,11 @@ export type ScheduledPlan = { date: string; selection: Selection; weeklyTry: boo
 export type QueuedDish = { id: string; selection: Selection; date: string; note: string };
 export type Plan = ScheduledPlan | { queue: QueuedDish[] };
 export const queueLimit = 10;
-export type ShoppingItem = { name: string; quantity: string; sources: string[]; checked: boolean; shopId: string };
+export type ShoppingItem = {
+  name: string; quantity: string; sources: string[]; checked: boolean; shopId: string;
+  measure?: { amount: number; unit: string; family: string; approximate?: boolean } | null;
+  shoppingBatches?: string[];
+};
 export type ShoppingTrip = { title: string; date: string; selections: Selection[]; finished?: string; created?: string };
 
 export type Data = { recipe: Recipe; staple: Staple; plan: Plan; trip: ShoppingTrip; item: ShoppingItem };
