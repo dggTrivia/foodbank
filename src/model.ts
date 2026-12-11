@@ -5,7 +5,7 @@ export type Version = {
   prep: number | null; cook: number | null; total: number | null;
   ingredients: Ingredient[]; steps: Step[];
 };
-export type CookNote = { date: string; version: string; servings: number | null; note: string; queueId?: string };
+export type CookNote = { id?: string; date: string; version: string; servings: number | null; note: string; queueId?: string; rating?: number };
 export type Recipe = {
   title: string; source: string; sourceKey: string; tags: string[]; image?: string; video?: string;
   favorite: boolean; shortlist: boolean; preferred: string;

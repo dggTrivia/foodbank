@@ -26,6 +26,16 @@ export function icon(name: keyof typeof paths, active = false) {
   return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="' + (active ? 'currentColor' : 'none') + '" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">' + paths[name] + '</svg>';
 }
 
+export function ratingStars(rating: number) {
+  const stars = Array.from({ length: 5 }, (_, index) => {
+    const fill = rating - index;
+    if (fill >= 1) return '<span>' + icon('star', true) + '</span>';
+    return '<span>' + icon('star') + (fill === 0.5 ? '<span class="half-star">' + icon('star', true) + '</span>' : '') + '</span>';
+  }).join('');
+  return '<span class="rating" role="img" aria-label="' + rating + ' out of 5 stars"><span class="rating-stars" aria-hidden="true">'
+    + stars + '</span><span aria-hidden="true">' + rating + '/5</span></span>';
+}
+
 export function button(action: string, label: string, style = '', attributes = '') {
   return '<button type="button" class="button ' + style + '" data-action="' + html(action) + '" ' + attributes + '>' + label + '</button>';
 }

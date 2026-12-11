@@ -1,10 +1,10 @@
 import './style.css';
 import { blankVersion, dateKey, findVersion, labelKey, queueLimit, safeLink, shiftDate, sourceKey, tagsFrom, totalTime, weekOf, youtubeLink,
-  type Entry, type QueuedDish, type ScheduledPlan, type Recipe, type Selection, type Step, type Version } from './model.ts';
+  type CookNote, type Entry, type QueuedDish, type ScheduledPlan, type Recipe, type Selection, type Step, type Version } from './model.ts';
 import { combineNeeds, foodKey, ingredientsEditor, limitingScale, parseAmount, parseIngredient, scaledIngredient, servingScale, showAmount, type Need } from './quantities.ts';
 import { makeRecipe, parseBatch, stepLines } from './imports.ts';
 import { client, draft, localPreview, setupError, Store } from './store.ts';
-import { actions, button, dateField, dateLabel, examples, html, icon, option, sourceAnchor, times, toggle, versionOptions, videoAnchor } from './ui.ts';
+import { actions, button, dateField, dateLabel, examples, html, icon, option, ratingStars, sourceAnchor, times, toggle, versionOptions, videoAnchor } from './ui.ts';
 import { canonicalIngredient, stapleCoverage } from './catalogue.ts';
 import { catalogueField, initCatalogueFields } from './catalogue-fields.ts';
 import { matchesRecipeTags, recipePublisher, recipeTags } from './recipe-tags.ts';
@@ -17,7 +17,7 @@ const pages = [
   { name: 'Shopping', icon: 'basket' }, { name: 'Staples', icon: 'jar' },
 ] as const;
 type Page = (typeof pages)[number]['name'];
-const filters = ['All recipes', 'To try', 'Made', 'Shortlist', 'Favorites'] as const;
+const filters = ['All recipes', 'Not cooked yet', 'Cooked', 'Shortlist', 'Favorites'] as const;
 type Filter = (typeof filters)[number];
 let page: Page = 'Recipes';
 let filter: Filter = 'All recipes';
@@ -152,11 +152,14 @@ function renderRecipeResults() {
   const staples = new Map(store!.all('staple').map(row => [foodKey(row.data.name), row.data.status]));
   const rowsWithDetails = all.map(row => {
     const version = findVersion(row.data);
-    return { ...row, version, tags: recipeTags(row.data, version), publisher: recipePublisher(row.data.source), coverage: stapleCoverage(version.ingredients, staples) };
+    const lastCooked = row.data.history[0]?.date ?? '';
+    const rating = row.data.history.find(log => log.rating !== undefined)?.rating;
+    return { ...row, version, tags: recipeTags(row.data, version), publisher: recipePublisher(row.data.source),
+      coverage: stapleCoverage(version.ingredients, staples), lastCooked, rating };
   });
   const wanted = foodKey(recipeIngredient);
-  const filterMatch = (recipe: Recipe, view: Filter) => view === 'All recipes' || (view === 'Made' && recipe.history.length > 0)
-    || (view === 'To try' && !recipe.history.length) || (view === 'Favorites' && recipe.favorite)
+  const filterMatch = (recipe: Recipe, view: Filter) => view === 'All recipes' || (view === 'Cooked' && recipe.history.length > 0)
+    || (view === 'Not cooked yet' && !recipe.history.length) || (view === 'Favorites' && recipe.favorite)
     || (view === 'Shortlist' && recipe.shortlist);
   const rows = rowsWithDetails.filter(({ data: recipe, version, tags, publisher, coverage }) => {
     const ingredientKeys = version.ingredients.map(item => foodKey(item.name));
@@ -169,6 +172,8 @@ function renderRecipeResults() {
       && (quick !== 'few' || (coverage.required > 0 && coverage.required < 8));
   }).sort((a, b) => {
     const byTitle = a.data.title.localeCompare(b.data.title);
+    if (recipeSort === 'rating') return (b.rating ?? 0) - (a.rating ?? 0) || byTitle;
+    if (filter === 'Cooked' && !recipeSort) return b.lastCooked.localeCompare(a.lastCooked) || byTitle;
     if (recipeSort === 'total' || recipeSort === 'prep' || recipeSort === 'cook') {
       const minutes = (version: Version) => (recipeSort === 'total' ? totalTime(version) : recipeSort === 'prep' ? version.prep : version.cook) ?? Infinity;
       return minutes(a.version) - minutes(b.version) || byTitle;
@@ -182,7 +187,7 @@ function renderRecipeResults() {
     }
     return byTitle;
   });
-  const cards = rows.map(({ id, data, version: v, tags, publisher, coverage }) => {
+  const cards = rows.map(({ id, data, version: v, tags, publisher, coverage, lastCooked, rating }) => {
     const sortedTime = recipeSort === 'prep' ? v.prep : recipeSort === 'cook' ? v.cook : null;
     const meta = [publisher, sortedTime === null ? '' : sortedTime + ' min ' + recipeSort,
       totalTime(v) === null ? '' : totalTime(v) + ' min total', v.servings ? v.servings + ' servings' : '',
@@ -194,11 +199,15 @@ function renderRecipeResults() {
     return '<article class="recipe-row"><div class="recipe-mark">' + icon('book') + '</div><div class="recipe-info">'
       + '<button type="button" class="text-button recipe-name" data-action="open" ' + actions(id) + '>' + html(data.title) + '</button>'
       + (meta ? '<p>' + html(meta) + '</p>' : '')
+      + (lastCooked && (filter === 'Cooked' || recipeSort === 'rating') ? '<div class="cook-summary"><small>Last cooked '
+        + cookDate(lastCooked) + '</small>' + (rating === undefined ? '' : ratingStars(rating)) + '</div>' : '')
       + (pantry ? '<p>' + html(pantry) + '</p>' : '')
       + (tags.length ? '<div class="tags">' + tags.slice(0, 4).map(name => '<span>' + html(name) + '</span>').join('') + '</div>' : '')
       + '</div><div class="row-actions" ' + actions(id) + '>' + toggle('favorite', 'heart', 'Favorite ' + data.title, data.favorite)
       + toggle('shortlist', 'bookmark', 'Shortlist ' + data.title, data.shortlist)
       + (filter === 'Shortlist' ? button('queue-recipe', icon('plus'), 'icon-button', 'aria-label="Add ' + html(data.title) + ' to Up Next"') : '')
+      + (filter === 'Cooked' || filter === 'Not cooked yet' ? button('made', icon('calendar'), 'icon-button',
+        'title="Log cooking" aria-label="Log cooking for ' + html(data.title) + '"') : '')
       + button('addshop', icon('basket'), 'icon-button', 'title="Add to shop" aria-label="Add ' + html(data.title) + ' to shop"')
       + '</div></article>';
   }).join('');
@@ -210,10 +219,13 @@ function renderRecipeResults() {
     + (selection.size ? '<div class="selection-bar"><strong>' + selection.size + ' selected for shopping</strong>'
       + button('goto-review', 'Review ingredients ' + icon('chevron'), 'primary') + '</div>' : '')
     + (cards ? '<div class="recipe-list">' + cards + '</div>'
-      : empty(all.length ? 'No recipes here yet' : 'Your recipe book is empty',
-        all.length ? 'Try another view or search.' : 'Add a recipe from a link, a Codex import, or your own ingredients and steps.',
-        all.length ? button('reset-filters', 'Clear filters') : button('import', 'Add your first recipe', 'primary')
-          + (localPreview ? button('examples', 'Try two examples', 'quiet') : '')));
+      : all.length && filter === 'Cooked' && !rowsWithDetails.some(row => row.lastCooked)
+        ? empty('You haven’t logged any cooking yet', 'Open a recipe and choose Log cooking to record the date and rate it.',
+          button('filter', 'See recipes to cook', '', 'data-filter="Not cooked yet"'))
+        : empty(all.length ? 'No recipes here yet' : 'Your recipe book is empty',
+          all.length ? 'Try another view or search.' : 'Add a recipe from a link, a Codex import, or your own ingredients and steps.',
+          all.length ? button('reset-filters', 'Clear filters') : button('import', 'Add your first recipe', 'primary')
+            + (localPreview ? button('examples', 'Try two examples', 'quiet') : '')));
 }
 
 function filterLabel(label: string, count: number) {
@@ -230,8 +242,10 @@ function renderRecipes() {
     + '<select name="quick" aria-label="Recipe filter">' + option('', 'All times and sizes', quick) + option('quick', 'Under 30 min', quick)
     + option('few', 'Fewer than 8 ingredients', quick) + '</select>'
     + '<div class="ingredient-filters">' + catalogueField('recipe-ingredient', 'Uses ingredient', 'filter', recipeIngredient, 'e.g. chickpeas')
-    + '<label>Sort by<select name="sort">' + option('', 'Recipe name', recipeSort)
+    + '<label>Sort by<select name="sort">' + option('', filter === 'Cooked' ? 'Last cooked' : 'Recipe name', recipeSort)
+    + (filter === 'Cooked' ? option('name', 'Recipe name', recipeSort) : '')
     + option('total', 'Total time', recipeSort) + option('prep', 'Prep time', recipeSort) + option('cook', 'Cook time', recipeSort)
+    + option('rating', 'Highest rating', recipeSort)
     + option('staples', 'Fewest ingredients to check', recipeSort) + option('fewest', 'Fewest ingredients', recipeSort)
     + option('publisher', 'Source website', recipeSort) + '</select></label></div></form>'
     + '<div id="recipe-results">' + renderRecipeResults() + '</div>';
@@ -245,6 +259,11 @@ function refreshRecipeResults() {
   app.querySelector('[data-action="filter-tags"]')!.textContent = filterLabel('Tags', selectedTags.length);
 }
 
+function cookDate(date: string) {
+  return '<time datetime="' + html(date) + '">' + html(dateLabel(date)
+    + (date.slice(0, 4) === dateKey().slice(0, 4) ? '' : ' ' + date.slice(0, 4))) + '</time>';
+}
+
 function renderRecipe() {
   const row = byId('recipe', recipeId);
   if (!row) { recipeId = ''; return renderRecipes(); }
@@ -256,7 +275,7 @@ function renderRecipe() {
   const image = safeLink(recipe.image ?? '');
   return '<div class="back-row">' + (cookingQueueId ? button('return-queue', icon('back') + ' Up Next', 'quiet')
     : button('back', icon('back') + ' Recipe book', 'quiet')) + '</div>'
-    + header(recipe.title, recipe.history.length ? 'Last made ' + dateLabel(recipe.history[0].date, true) : 'To try',
+    + header(recipe.title, recipe.history.length ? 'Last cooked ' + dateLabel(recipe.history[0].date, true) : 'Not cooked yet',
       '<div class="row-actions" ' + actions(row.id) + '>' + toggle('favorite', 'heart', 'Favorite', recipe.favorite) + toggle('shortlist', 'bookmark', 'Shortlist', recipe.shortlist) + '</div>')
     + '<p class="print-version">' + html(v.name + (servings ? ' · ' + servings + ' servings' : '')) + '</p>'
     + (tags.length ? '<div class="tags detail-tags" aria-label="Recipe tags">' + tags.map(name => '<span>' + html(name) + '</span>').join('') + '</div>' : '')
@@ -281,9 +300,12 @@ function renderRecipe() {
     }).join('') + '</ul>' : '<p>Ingredients haven’t been added yet.</p>')
     + '</section><section><h2>Steps</h2>'
     + (v.steps.length ? renderSteps(v) : '<p>Add the source directions or a reviewed Codex draft.</p>')
-    + '<div class="row-actions">' + button('made', 'Made it') + '</div>'
-    + (recipe.history.length ? '<h2 class="minor-head">Cooking notes</h2>' + recipe.history.slice(0, 5).map(log =>
-      '<p class="history"><strong>' + html(dateLabel(log.date) + ' · ' + log.version) + '</strong>' + (log.note ? '<br>' + html(log.note) : '') + '</p>').join('') : '')
+    + '<div class="row-actions">' + button('made', 'Log cooking') + '</div>'
+    + (recipe.history.length ? '<h2 class="minor-head">Cooking history</h2>' + recipe.history.map((log, index) =>
+      '<div class="history"><div class="cook-summary"><strong>' + cookDate(log.date) + ' · ' + html(log.version) + '</strong>'
+      + (log.rating === undefined ? '' : ratingStars(log.rating))
+      + button('edit-cook-log', log.rating === undefined ? 'Add rating' : 'Edit', 'quiet', 'data-log="' + index + '"') + '</div>'
+      + (log.note ? '<p>' + html(log.note) + '</p>' : '') + '</div>').join('') : '')
     + '</section></div>';
 }
 
@@ -519,7 +541,7 @@ function renderCooking() {
     }).join('') + '</ul>' : '')
     + (step.minutes ? button('start-timer', icon('clock') + ' Start ' + step.minutes + ' min timer') : '')
     + '<div class="cook-controls">' + button('previous-step', 'Previous', '', state.step === 0 ? 'disabled' : '')
-    + (state.step + 1 === state.version.steps.length ? button('made', 'Made it', 'primary') : button('next-step', 'Next step ' + icon('chevron'), 'primary')) + '</div>'
+    + (state.step + 1 === state.version.steps.length ? button('made', 'Log cooking', 'primary') : button('next-step', 'Next step ' + icon('chevron'), 'primary')) + '</div>'
     + '</section><details class="cook-ingredients"><summary>All ingredients for this version</summary><ul class="ingredients">'
     + state.version.ingredients.map(item => '<li><strong>' + html(scaledIngredient(item, scale, metricMode).quantity)
       + '</strong><span>' + html(item.name) + '</span></li>').join('') + '</ul></details><div id="timers" class="timers"></div>';
@@ -720,7 +742,7 @@ function importPreview(incoming: Recipe[]) {
     if (!entries.length) throw new Error('Choose at least one new recipe.');
     await store!.insert(entries);
     if (entries.length === 1) openRecipe(entries[0].id);
-    else { filter = 'To try'; navigate('Recipes'); }
+    else { filter = 'Not cooked yet'; navigate('Recipes'); }
     message(entries.length === 1 ? 'Recipe imported.' : entries.length + ' recipes imported.');
   });
 }
@@ -877,19 +899,39 @@ async function start() {
   } catch (error) { signInScreen(errorText(error)); }
 }
 
-function saveFoodLog(row: Entry<'recipe'>, version: Version, servings: number | null) {
-  const queued = activeQueue().filter(dish => dish.selection.recipeId === row.id && dish.selection.versionId === version.id);
+const ratingValues = Array.from({ length: 10 }, (_, index) => (10 - index) / 2);
+
+function saveFoodLog(row: Entry<'recipe'>, version: Pick<Version, 'name'> & Partial<Pick<Version, 'id'>>, servings: number | null, previous?: CookNote) {
+  const queued = previous ? [] : activeQueue().filter(dish => dish.selection.recipeId === row.id && dish.selection.versionId === version.id);
   const queuedId = queued.find(dish => dish.id === cookingQueueId)?.id ?? queued[0]?.id;
-  editor('Made it', '<p>' + html(row.data.title + ' · ' + version.name) + '</p>' + dateField()
+  const rating = String(previous?.rating ?? '');
+  editor(previous ? 'Edit cooking entry' : 'Log cooking', '<p>' + html(row.data.title + ' · ' + version.name) + '</p>' + dateField(previous?.date)
+    + '<label>Rating<select name="rating">' + option('', 'Unrated', rating)
+    + ratingValues.map(value => option(String(value), value + ' out of 5 stars', rating)).join('') + '</select></label>'
     + (queuedId ? '<label class="checkline"><input type="checkbox" name="completeQueue" checked>Mark this dish done in Up Next</label>' : '')
-    + '<label>Notes for next time<textarea rows="4" name="note" maxlength="2500" placeholder="How did it turn out?"></textarea></label>', 'Save cooking note', async data => {
-      const latest = byId('recipe', row.id) ?? row;
-      await store!.update({ ...latest, data: { ...latest.data, history: [
-        { date: text(data, 'date'), version: version.name, servings, note: text(data, 'note'), queueId: data.has('completeQueue') ? queuedId : undefined }, ...latest.data.history,
-      ].sort((a, b) => b.date.localeCompare(a.date)) } });
-      stopCooking();
+    + '<label>Notes for next time<textarea rows="4" name="note" maxlength="2500" placeholder="How did it turn out?">'
+    + html(previous?.note) + '</textarea></label>', previous ? 'Save changes' : 'Save cooking entry', async data => {
+      const latest = byId('recipe', row.id);
+      if (!latest) throw new Error('This recipe is no longer in your recipe book.');
+      const value = Number(data.get('rating'));
+      const entry: CookNote = {
+        id: previous?.id ?? crypto.randomUUID(), date: text(data, 'date'), version: version.name, servings, note: text(data, 'note'),
+        queueId: previous?.queueId ?? (data.has('completeQueue') ? queuedId : undefined),
+        rating: ratingValues.includes(value) ? value : undefined,
+      };
+      const history = latest.data.history.slice();
+      if (previous) {
+        const index = history.findIndex(log => previous.id ? log.id === previous.id
+          : !log.id && log.date === previous.date && log.version === previous.version && log.servings === previous.servings
+            && log.note === previous.note && log.queueId === previous.queueId && log.rating === previous.rating);
+        if (index === -1) throw new Error('This entry changed. Close and reopen it to edit the latest version.');
+        history[index] = entry;
+      } else history.unshift(entry);
+      history.sort((a, b) => b.date.localeCompare(a.date));
+      await store!.update({ ...latest, data: { ...latest.data, history } });
+      if (!previous) stopCooking();
       render();
-      message('Added to Made.');
+      message(previous ? 'Cooking entry updated.' : 'Cooking entry saved.');
     });
 }
 
@@ -1017,9 +1059,17 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
     if (servings) updateRecipeServings(servings);
   },
   fit: () => { const row = byId('recipe', recipeId); if (row) fitRecipe(findVersion(row.data, versionId)); },
-  made: () => {
-    const row = cooking?.entry ?? byId('recipe', recipeId);
-    if (row) saveFoodLog(row, cooking?.version ?? findVersion(row.data, versionId), cooking?.servings ?? recipeServings);
+  made: (_, id) => {
+    const row = cooking?.entry ?? byId('recipe', id || recipeId);
+    if (!row) return;
+    const version = cooking?.version ?? findVersion(row.data, id ? undefined : versionId);
+    const servings = cooking ? cooking.servings : id ? version.servings : recipeServings ?? version.servings;
+    saveFoodLog(row, version, servings);
+  },
+  'edit-cook-log': target => {
+    const row = byId('recipe', recipeId);
+    const log = row?.data.history[Number(target.dataset.log)];
+    if (row && log) saveFoodLog(row, { name: log.version }, log.servings, log);
   },
   addshop: (_, id) => {
     const row = byId('recipe', id || recipeId);

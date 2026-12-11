@@ -191,6 +191,14 @@ label { display: grid; gap: 5px; font-size: .91rem; font-weight: 600; min-width:
 .step-section { display: block; margin: 6px 0 2px; color: var(--muted); font-size: 1rem; }
 .minor-head { margin-top: 22px; }
 .history { padding: 8px 0; border-top: 1px solid var(--line); }
+.cook-summary, .rating, .rating-stars { display: flex; align-items: center; }
+.cook-summary { flex-wrap: wrap; gap: 4px 10px; }
+.recipe-info .cook-summary { margin-top: 3px; }
+.rating { gap: 5px; color: var(--muted); font-size: .84rem; font-variant-numeric: tabular-nums; }
+.rating-stars { gap: 2px; color: var(--accent-strong); }
+.rating-stars > span { position: relative; display: flex; }
+.rating-stars svg { width: 15px; height: 15px; flex-basis: 15px; }
+.half-star { position: absolute; inset: 0; display: flex; clip-path: inset(0 50% 0 0); }
 .week-tools { justify-content: space-between; }
 .queue-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .queue-toolbar p { margin-right: auto; }
