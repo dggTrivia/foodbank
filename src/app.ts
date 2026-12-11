@@ -163,7 +163,7 @@ function renderRecipeResults() {
     || (view === 'Shortlist' && recipe.shortlist);
   const rows = rowsWithDetails.filter(({ data: recipe, version, tags, publisher, coverage }) => {
     const ingredientKeys = version.ingredients.map(item => foodKey(item.name));
-    const searchable = [recipe.title, publisher, ...tags, ...version.ingredients.map(i => i.name), ...ingredientKeys, ...recipe.history.map(item => item.note)].join(' ');
+    const searchable = [recipe.title, publisher, ...tags, ...version.ingredients.map(i => i.name), ...ingredientKeys, recipe.notes, ...recipe.history.map(item => item.note)].join(' ');
     return filterMatch(recipe, filter) && (labelKey(searchable).includes(labelKey(query)) || ingredientKeys.includes(foodKey(query)))
       && matchesRecipeTags(tags, selectedTags, tagMatch)
       && (!selectedSources.length || selectedSources.includes(publisher || ownRecipes))
@@ -292,14 +292,18 @@ function renderRecipe() {
     + button('start-cook', 'Start cooking', 'primary', v.steps.length ? '' : 'disabled') + '</div>'
     + (image.startsWith('https://') ? '<details class="recipe-photo"><summary>Recipe photo</summary><img loading="lazy" referrerpolicy="no-referrer" src="'
       + html(image) + '" alt="' + html(recipe.title) + '"></details>' : '')
+    + '<section class="recipe-notes"><div class="recipe-section-head"><h2>Recipe notes</h2><div class="row-actions">'
+    + button('edit-recipe-notes', recipe.notes ? 'Edit notes' : 'Add notes', 'quiet') + '</div></div>'
+    + (recipe.notes ? '<p>' + html(recipe.notes) + '</p>' : '') + '</section>'
     + '<div class="recipe-detail"><section><h2>Ingredients</h2>'
     + (v.ingredients.length ? '<ul class="ingredients">' + v.ingredients.map(item => {
       const result = scaledIngredient(item, scale, metricMode);
       return '<li><strong>' + html(result.quantity) + '</strong><span>' + html(item.name)
         + (item.note ? ' <small>' + html(item.note) + '</small>' : '') + (item.optional ? ' <small>Optional</small>' : '') + '</span></li>';
     }).join('') + '</ul>' : '<p>Ingredients haven’t been added yet.</p>')
-    + '</section><section><h2>Steps</h2>'
-    + (v.steps.length ? renderSteps(v) : '<p>Add the source directions or a reviewed Codex draft.</p>')
+    + '</section><section><div class="recipe-section-head"><h2>Instructions</h2><div class="row-actions">'
+    + button('edit-instructions', v.steps.length ? 'Edit instructions' : 'Add instructions', 'quiet') + '</div></div>'
+    + (v.steps.length ? renderSteps(v) : '<p>This version has no instructions yet.</p>')
     + '<div class="row-actions">' + button('made', 'Log cooking') + '</div>'
     + (recipe.history.length ? '<h2 class="minor-head">Cooking history</h2>' + recipe.history.map((log, index) =>
       '<div class="history"><div class="cook-summary"><strong>' + cookDate(log.date) + ' · ' + html(log.version) + '</strong>'
@@ -598,6 +602,37 @@ function recipeFilterEditor(kind: 'source' | 'tags') {
   dialog.querySelector<HTMLInputElement>('[data-tag-search]')?.focus();
 }
 
+function notesField(notes?: string) {
+  return '<label>Recipe notes <small>Shared across all versions.</small><textarea name="notes" rows="5" maxlength="10000">'
+    + html(notes) + '</textarea></label>';
+}
+
+function instructionsField(version: Version) {
+  return '<label>Instructions <small>One step per line. Move lines to reorder steps.</small><textarea name="steps" rows="8">'
+    + html(version.steps.map(step => step.text).join('\n')) + '</textarea></label>';
+}
+
+function editedSteps(previous: Version, input: string, newIndexes?: (number | undefined)[]): Step[] {
+  const lines = input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const retained = new Set<number>();
+  return lines.flatMap((line, index): Step[] => {
+    let match = previous.steps[index]?.text === line && !retained.has(index) ? index : -1;
+    if (match === -1) match = previous.steps.findIndex((step, original) => step.text === line && !retained.has(original));
+    if (match === -1) {
+      const section = previous.steps.length === lines.length ? previous.steps[index]?.section : undefined;
+      return stepLines(line).map(step => ({ ...step, section }));
+    }
+    retained.add(match);
+    const step = previous.steps[match];
+    if (!newIndexes || !step.uses) return [step];
+    const uses = step.uses.flatMap(use => {
+      const ingredient = newIndexes[use.ingredient];
+      return ingredient === undefined ? [] : [{ ...use, ingredient }];
+    });
+    return [{ ...step, uses: uses.length ? uses : undefined }];
+  }).slice(0, 130);
+}
+
 function recipeForm(entry?: Entry<'recipe'>, copyVersion = false, initial?: Recipe) {
   const recipe = entry?.data ?? initial;
   const base = recipe ? findVersion(recipe, versionId || undefined) : blankVersion();
@@ -608,6 +643,7 @@ function recipeForm(entry?: Entry<'recipe'>, copyVersion = false, initial?: Reci
       + '<label>YouTube video link <small>Optional</small><input type="url" name="video" value="' + html(recipe?.video) + '"></label>'
       + '<label>Photo URL <small>Optional HTTPS link to the recipe image.</small><input type="url" name="image" value="' + html(recipe?.image) + '"></label>'
       + '<label>Tags <small>Add your own, separated by commas. FoodBank also generates tags from the recipe.</small><input name="tags" value="' + html(recipe?.tags.join(', ')) + '" placeholder="Pasta, one pot, serve hot"></label>'
+      + notesField(recipe?.notes)
     : '';
   const versionInput = copyVersion || (entry && base.id !== recipe?.versions[0].id)
     ? '<label>Version name<input required name="version" maxlength="60" value="' + html(v.name) + '" placeholder="Extra garlic"></label>' : '';
@@ -616,7 +652,7 @@ function recipeForm(entry?: Entry<'recipe'>, copyVersion = false, initial?: Reci
     + '<div class="form-grid">' + [['servings', 'Servings', v.servings], ['prep', 'Prep minutes', v.prep], ['cook', 'Cook minutes', v.cook], ['total', 'Total minutes', v.total]].map(([key, label, value]) =>
       '<label>' + label + '<input type="number" min="' + (key === 'servings' ? '0.1' : '0') + '" step="any" name="' + key + '" value="' + html(value) + '"></label>').join('') + '</div>'
     + '<label>Ingredients <small>One per line, for example 200 g flour.</small><textarea name="ingredients" rows="6">' + html(ingredientsEditor(v.ingredients)) + '</textarea></label>'
-    + '<label>Steps <small>One step per line.</small><textarea name="steps" rows="6">' + html(v.steps.map(step => step.text).join('\n')) + '</textarea></label>',
+    + instructionsField(v),
     'Save recipe', async data => {
       const lines = text(data, 'ingredients').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
       const items = lines.map((line, i) => line === ingredientsEditor([v.ingredients[i] ?? { name: '', amount: null, unit: '' }])
@@ -630,20 +666,7 @@ function recipeForm(entry?: Entry<'recipe'>, copyVersion = false, initial?: Reci
         const matches = items.flatMap((item, next) => foodKey(item.name) === key ? [next] : []);
         return matches.length === 1 && v.ingredients.filter(item => foodKey(item.name) === key).length === 1 ? matches[0] : undefined;
       });
-      const newSteps = text(data, 'steps').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-      const steps = newSteps.flatMap((line, index): Version['steps'] => {
-        const matching = v.steps.filter(step => step.text === line);
-        const old = v.steps[index]?.text === line ? v.steps[index] : matching.length === 1 ? matching[0] : undefined;
-        if (!old) {
-          const section = v.steps.length === newSteps.length ? v.steps[index]?.section : undefined;
-          return stepLines(line).map(step => ({ ...step, section }));
-        }
-        const uses = old.uses?.flatMap(use => {
-          const ingredient = newIndexes[use.ingredient];
-          return ingredient === undefined ? [] : [{ ...use, ingredient }];
-        });
-        return [{ ...old, uses: uses?.length ? uses : undefined }];
-      }).slice(0, 130);
+      const steps = editedSteps(v, text(data, 'steps'), newIndexes);
       const updated: Version = { ...v, name: text(data, 'version') || v.name,
         servings: number(data, 'servings'), prep: number(data, 'prep'), cook: number(data, 'cook'), total: number(data, 'total'),
         ingredients: items, steps };
@@ -662,6 +685,7 @@ function recipeForm(entry?: Entry<'recipe'>, copyVersion = false, initial?: Reci
         throw new Error('This link already belongs to a saved recipe.');
       }
       const next: Recipe = { title: copyVersion ? recipe!.title : text(data, 'title'), source, sourceKey: key, image: image || undefined, video: video || undefined,
+        notes: copyVersion ? recipe!.notes : text(data, 'notes') || undefined,
         tags: copyVersion ? recipe!.tags : tagsFrom(text(data, 'tags').split(',')), preferred: recipe?.preferred ?? updated.id,
         favorite: recipe?.favorite ?? false, shortlist: recipe?.shortlist ?? false, history: recipe?.history ?? [],
         versions: recipe ? (copyVersion ? [...recipe.versions, updated] : recipe.versions.map(item => item.id === v.id ? updated : item)) : [updated] };
@@ -1029,6 +1053,31 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
   examples: () => importPreview(examples.map((example, index) => makeRecipe({ ...example, source: 'https://example.com/foodbank-sample-' + index }))),
   'close-dialog': () => { dialog.close(); },
   'edit-recipe': () => { const row = byId('recipe', recipeId); if (row) recipeForm(row); },
+  'edit-recipe-notes': () => {
+    const row = byId('recipe', recipeId);
+    if (!row) return;
+    editor('Recipe notes', notesField(row.data.notes), 'Save notes', async data => {
+      await store!.update({ ...row, data: { ...row.data, notes: text(data, 'notes') || undefined } });
+      render();
+      dialog.close();
+      app.querySelector<HTMLButtonElement>('[data-action="edit-recipe-notes"]')?.focus();
+      message('Recipe notes saved.');
+    });
+  },
+  'edit-instructions': () => {
+    const row = byId('recipe', recipeId);
+    if (!row) return;
+    const version = findVersion(row.data, versionId);
+    editor('Edit instructions', '<p>' + html(version.name) + '</p>' + instructionsField(version), 'Save instructions', async data => {
+      const updated = { ...version, steps: editedSteps(version, text(data, 'steps')) };
+      const versions = row.data.versions.map(item => item.id === version.id ? updated : item);
+      await store!.update({ ...row, data: { ...row.data, versions } });
+      render();
+      dialog.close();
+      app.querySelector<HTMLButtonElement>('[data-action="edit-instructions"]')?.focus();
+      message('Instructions saved.');
+    });
+  },
   'print-recipe': () => window.print(),
   'new-version': () => { const row = byId('recipe', recipeId); if (row) recipeForm(row, true); },
   compare: () => {
