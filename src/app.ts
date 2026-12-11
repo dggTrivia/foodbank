@@ -8,6 +8,8 @@ import { actions, button, dateField, dateLabel, examples, html, icon, option, ra
 import { canonicalIngredient, stapleCoverage } from './catalogue.ts';
 import { catalogueField, initCatalogueFields } from './catalogue-fields.ts';
 import { matchesRecipeTags, recipePublisher, recipeTags } from './recipe-tags.ts';
+import { stepAmounts, suggestedStepUses } from './step-ingredients.ts';
+import { stepEditor } from './step-editor.ts';
 
 const app = document.querySelector<HTMLElement>('#app')!;
 const dialog = document.querySelector<HTMLDialogElement>('#editor')!;
@@ -317,7 +319,7 @@ function renderRecipe() {
     }).join('') + '</ul>' : '<p>Ingredients haven’t been added yet.</p>')
     + '</section><section><div class="recipe-section-head"><h2>Instructions</h2><div class="row-actions">'
     + button('edit-instructions', v.steps.length ? 'Edit instructions' : 'Add instructions', 'quiet') + '</div></div>'
-    + (v.steps.length ? renderSteps(v) : '<p>This version has no instructions yet.</p>')
+    + (v.steps.length ? renderSteps(v, servings) : '<p>This version has no instructions yet.</p>')
     + '<div class="row-actions">' + button('made', 'Log cooking') + '</div>'
     + (recipe.history.length ? '<h2 class="minor-head">Cooking history</h2>' + recipe.history.map((log, index) =>
       '<div class="history"><div class="cook-summary"><strong>' + cookDate(log.date) + ' · ' + html(log.version) + '</strong>'
@@ -536,10 +538,20 @@ function renderStaples() {
       : empty('What’s usually in your cupboard?', 'Add things like olive oil, rice, or cumin. Pick Low, Medium, or Plenty.'));
 }
 
-function renderSteps(version: Version) {
+function renderSteps(version: Version, servings?: number | null) {
+  const suggestions = servings === undefined ? [] : suggestedStepUses(version);
   return '<ol class="steps">' + version.steps.map((step, index) => '<li>'
     + (step.section && step.section !== version.steps[index - 1]?.section ? '<strong class="step-section">' + html(step.section) + '</strong>' : '')
-    + html(step.text) + '</li>').join('') + '</ol>';
+    + html(step.text) + (servings === undefined ? '' : renderStepAmounts(version, step, suggestions[index], servings)) + '</li>').join('') + '</ol>';
+}
+
+function renderStepAmounts(version: Version, step: Step, suggested: NonNullable<Step['uses']>, servings: number | null) {
+  const amounts = stepAmounts(version, step.uses ?? suggested, servings, metricMode);
+  if (!amounts.length) return '';
+  return '<div class="step-amounts"><small>' + (step.uses === undefined ? 'Suggested amounts' : 'For this step')
+    + '</small><ul class="ingredients">' + amounts.map(item => '<li><strong>' + html(item.quantity || 'As listed')
+      + '</strong><span>' + html(item.name) + (item.note ? ' <small>' + html(item.note) + '</small>' : '')
+      + (item.optional ? ' <small>Optional</small>' : '') + '</span></li>').join('') + '</ul></div>';
 }
 
 function renderCooking() {
@@ -548,7 +560,6 @@ function renderCooking() {
   const step = state.version.steps[index];
   const next = state.version.steps[index + 1];
   const scale = servingScale(state.version, servings);
-  const uses = step.uses?.filter(use => !!state.version.ingredients[use.ingredient]) ?? [];
   const notes = state.entry.data.notes;
   const notesOpen = app.querySelector<HTMLDetailsElement>('.cook-notes')?.open ?? true;
   const ingredientsOpen = app.querySelector<HTMLDetailsElement>('.cook-ingredients')?.open ?? false;
@@ -560,10 +571,7 @@ function renderCooking() {
     + '<label><span class="sr-only">Go to step</span><select id="cook-step">' + state.version.steps.map((_, i) => option(String(i), 'Step ' + (i + 1), String(index))).join('') + '</select></label></div>'
     + (step.section ? '<h2 class="step-section">' + html(step.section) + '</h2>' : '')
     + '<p class="cook-instruction">' + html(step.text) + '</p>'
-    + (uses.length ? '<ul class="ingredients">' + uses.map(use => {
-      const item = state.version.ingredients[use.ingredient];
-      return '<li><strong>' + html(scaledIngredient(item, scale * (use.fraction ?? 1), metricMode).quantity) + '</strong><span>' + html(item.name) + '</span></li>';
-    }).join('') + '</ul>' : '')
+    + renderStepAmounts(state.version, step, step.uses === undefined ? suggestedStepUses(state.version)[index] : [], servings)
     + (step.minutes ? button('start-timer', icon('clock') + (timers[index] ? ' Restart ' : ' Start ') + step.minutes + ' min timer') : '')
     + '<div class="cook-controls">' + button('previous-step', 'Previous', '', index === 0 ? 'disabled' : '')
     + (next ? button('next-step', 'Next step ' + icon('chevron'), 'primary') : button('made', 'Log cooking', 'primary')) + '</div>'
@@ -1160,8 +1168,9 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
     const row = byId('recipe', recipeId);
     if (!row) return;
     const version = findVersion(row.data, versionId);
-    editor('Edit instructions', '<p>' + html(version.name) + '</p>' + instructionsField(version), 'Save instructions', async data => {
-      const updated = { ...version, steps: editedSteps(version, text(data, 'steps')) };
+    const steps = stepEditor(version);
+    editor('Edit instructions', '<p>' + html(version.name) + '</p>' + steps.body, 'Save instructions', async (_, form) => {
+      const updated = { ...version, steps: steps.read(form) };
       const versions = row.data.versions.map(item => item.id === version.id ? updated : item);
       await store!.update({ ...row, data: { ...row.data, versions } });
       render();
@@ -1169,6 +1178,7 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
       app.querySelector<HTMLButtonElement>('[data-action="edit-instructions"]')?.focus();
       message('Instructions saved.');
     });
+    steps.bind(dialog.querySelector('form')!);
   },
   'print-recipe': () => window.print(),
   'new-version': () => { const row = byId('recipe', recipeId); if (row) recipeForm(row, true); },

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { makeRecipe, parseBatch } from '../src/imports.ts';
 import { findVersion, shiftDate, sourceKey, totalTime, weekOf } from '../src/model.ts';
 import { combineNeeds, limitingScale, metric, parseIngredient, scaledIngredient, servingScale } from '../src/quantities.ts';
+import { stepAmounts, suggestedStepUses } from '../src/step-ingredients.ts';
 import { approvedRecipeUrl, extractRecipe } from '../supabase/functions/import-recipe/extract.ts';
 
 test('combine scaled versions and count each supply against the total once', () => {
@@ -51,6 +52,18 @@ test('unmeasured and incompatible amounts stay distinct', () => {
   const needs = combineNeeds([{ source: recipe.title, version: findVersion(recipe), scale: 1 }]);
   assert.equal(needs.length, 3);
   assert.equal(parseIngredient('2–3 tomatoes').amount, null);
+});
+
+test('step amounts scale with portions and ingredient shares, and suggestions skip ambiguous links', () => {
+  const version = findVersion(makeRecipe({ title: 'Rice bowl', servings: 2,
+    ingredients: ['160 g rice', '4 tbsp sauce', '2 tbsp oil, divided', '1 carrot', '1 onion', '1 tsp sugar'],
+    steps: ['Cook the rice.', 'Add half the sauce.', 'Heat the oil.', 'Add the carrot and onion.',
+      'Garnish with onion.', 'Stir in 1/2 tsp sugar.'],
+  }));
+  assert.deepEqual(suggestedStepUses(version), [[{ ingredient: 0 }], [], [], [{ ingredient: 3 }], [], []]);
+  version.steps[0].uses = [];
+  assert.deepEqual(suggestedStepUses(version)[0], []);
+  assert.equal(stepAmounts(version, [{ ingredient: 1, fraction: 0.5 }], 6, true)[0].quantity, '6 tbsp');
 });
 
 test('recipe view keeps spoons and existing metric units while converting US units', () => {
