@@ -282,6 +282,7 @@ label { display: grid; gap: 5px; font-size: .91rem; font-weight: 600; min-width:
 .cooking .ingredients { margin-bottom: 15px; }
 .cook-ingredients { margin-top: 16px; }
 .cook-notes { margin-bottom: 16px; }
+.cook-resume { margin: -8px 0 14px; font-size: .9rem; }
 .cook-notes, .cook-ingredients { padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; }
 .cook-notes summary, .cook-ingredients summary { cursor: pointer; font-weight: 600; }
 .cook-notes p { margin-top: 6px; white-space: pre-wrap; }

@@ -49,8 +49,14 @@ let store: Store | null = null;
 let account = '';
 let busy = false;
 let noticeTimer = 0;
-let cooking: { entry: Entry<'recipe'>; version: Version; servings: number | null; step: number; ready: Set<number> } | null = null;
-const timers = new Map<string, { end: number; label: string }>();
+type CookProgress = {
+  versionId: string; servings: number | null; step: number; ready: Record<number, string>;
+  timers: Record<number, number>; queueId: string; metric: boolean;
+};
+let cooking: { entry: Entry<'recipe'>; version: Version; progress: CookProgress } | null = null;
+let savedCooks: Record<string, CookProgress> = {};
+let cookingStorageKey = '';
+let lastTimerCheck = Date.now();
 let wake: WakeLockSentinel | undefined;
 
 initCatalogueFields(() => store ? [...new Set([
@@ -233,7 +239,11 @@ function filterLabel(label: string, count: number) {
 }
 
 function renderRecipes() {
+  const recent = Object.keys(savedCooks).reverse().map(id => byId('recipe', id))
+    .find(row => row && cookingVersion(row, savedCooks[row.id]));
   return header('Recipe book', 'Save the dishes you love and the ones you want to try.', button('import', icon('plus') + ' Add recipe', 'primary'))
+    + (recent ? '<div class="selection-bar" ' + actions(recent.id) + '><strong>' + html(recent.data.title)
+      + '</strong>' + button('resume-cook', 'Resume cooking') + '</div>' : '')
     + '<div class="tabs" aria-label="Recipe views">' + filters.map(name => button('filter', html(name), name === filter ? 'selected' : '',
       'data-filter="' + html(name) + '" aria-pressed="' + (name === filter) + '"')).join('') + '</div>'
     + '<form id="search" class="filters"><label class="search-field">' + icon('search') + '<input type="search" name="query" placeholder="Search recipes, ingredients or tags" aria-label="Search recipes" value="' + html(query) + '"></label>'
@@ -273,6 +283,7 @@ function renderRecipe() {
   const scale = servingScale(v, servings);
   const tags = recipeTags(recipe, v);
   const image = safeLink(recipe.image ?? '');
+  const pausedVersion = cookingVersion(row, savedCooks[row.id]);
   return '<div class="back-row">' + (cookingQueueId ? button('return-queue', icon('back') + ' Up Next', 'quiet')
     : button('back', icon('back') + ' Recipe book', 'quiet')) + '</div>'
     + header(recipe.title, recipe.history.length ? 'Last cooked ' + dateLabel(recipe.history[0].date, true) : 'Not cooked yet',
@@ -289,7 +300,10 @@ function renderRecipe() {
     + '</div>' + button('units', metricMode ? 'Show original units' : 'Show metric')
     + button('fit', 'Fit to what I have') + button('plan-recipe', 'Add to planner') + button('addshop', 'Add to shop')
     + button('queue-recipe', 'Add to Up Next')
-    + button('start-cook', 'Start cooking', 'primary', v.steps.length ? '' : 'disabled') + '</div>'
+    + (pausedVersion ? button('resume-cook', 'Resume cooking', 'primary') + button('discard-cook', 'Discard progress', 'quiet')
+      : button('start-cook', 'Start cooking', 'primary', v.steps.length ? '' : 'disabled')) + '</div>'
+    + (pausedVersion ? '<p class="cook-resume">In progress · ' + html(pausedVersion.name) + ' · Step '
+      + (Math.min(savedCooks[row.id].step, pausedVersion.steps.length - 1) + 1) + ' of ' + pausedVersion.steps.length + '</p>' : '')
     + (image.startsWith('https://') ? '<details class="recipe-photo"><summary>Recipe photo</summary><img loading="lazy" referrerpolicy="no-referrer" src="'
       + html(image) + '" alt="' + html(recipe.title) + '"></details>' : '')
     + '<section class="recipe-notes"><div class="recipe-section-head"><h2>Recipe notes</h2><div class="row-actions">'
@@ -530,58 +544,65 @@ function renderSteps(version: Version) {
 
 function renderCooking() {
   const state = cooking!;
-  const step = state.version.steps[state.step];
-  const next = state.version.steps[state.step + 1];
-  const scale = servingScale(state.version, state.servings);
+  const { step: index, servings, ready, timers } = state.progress;
+  const step = state.version.steps[index];
+  const next = state.version.steps[index + 1];
+  const scale = servingScale(state.version, servings);
   const uses = step.uses?.filter(use => !!state.version.ingredients[use.ingredient]) ?? [];
   const notes = state.entry.data.notes;
   const notesOpen = app.querySelector<HTMLDetailsElement>('.cook-notes')?.open ?? true;
   const ingredientsOpen = app.querySelector<HTMLDetailsElement>('.cook-ingredients')?.open ?? false;
   return '<div class="back-row">' + button('stop-cook', icon('back') + ' Back to recipe', 'quiet') + '</div>'
-    + header(state.entry.data.title, state.version.name + (state.servings ? ' · ' + state.servings + ' portions' : ''))
+    + header(state.entry.data.title, state.version.name + (servings ? ' · ' + servings + ' portions' : ''))
     + (notes ? '<details class="cook-notes"' + (notesOpen ? ' open' : '') + '><summary>Recipe notes</summary><p>'
       + html(notes) + '</p></details>' : '')
-    + '<section class="cooking"><div class="cook-progress"><strong>Step ' + (state.step + 1) + ' of ' + state.version.steps.length + '</strong>'
-    + '<label><span class="sr-only">Go to step</span><select id="cook-step">' + state.version.steps.map((_, index) => option(String(index), 'Step ' + (index + 1), String(state.step))).join('') + '</select></label></div>'
+    + '<section class="cooking"><div class="cook-progress"><strong>Step ' + (index + 1) + ' of ' + state.version.steps.length + '</strong>'
+    + '<label><span class="sr-only">Go to step</span><select id="cook-step">' + state.version.steps.map((_, i) => option(String(i), 'Step ' + (i + 1), String(index))).join('') + '</select></label></div>'
     + (step.section ? '<h2 class="step-section">' + html(step.section) + '</h2>' : '')
     + '<p class="cook-instruction">' + html(step.text) + '</p>'
     + (uses.length ? '<ul class="ingredients">' + uses.map(use => {
       const item = state.version.ingredients[use.ingredient];
       return '<li><strong>' + html(scaledIngredient(item, scale * (use.fraction ?? 1), metricMode).quantity) + '</strong><span>' + html(item.name) + '</span></li>';
     }).join('') + '</ul>' : '')
-    + (step.minutes ? button('start-timer', icon('clock') + ' Start ' + step.minutes + ' min timer') : '')
-    + '<div class="cook-controls">' + button('previous-step', 'Previous', '', state.step === 0 ? 'disabled' : '')
+    + (step.minutes ? button('start-timer', icon('clock') + (timers[index] ? ' Restart ' : ' Start ') + step.minutes + ' min timer') : '')
+    + '<div class="cook-controls">' + button('previous-step', 'Previous', '', index === 0 ? 'disabled' : '')
     + (next ? button('next-step', 'Next step ' + icon('chevron'), 'primary') : button('made', 'Log cooking', 'primary')) + '</div>'
     + (next ? '<p class="cook-preview"><strong>Coming up</strong> ' + html(next.text) + '</p>' : '')
-    + '</section><div id="timers" class="timers"></div>'
+    + '</section><div id="timers" class="timers">' + Object.entries(timers).map(([step, end]) =>
+      '<div ' + actions(step) + '><span>Step ' + (Number(step) + 1) + ' timer</span><strong data-timer-end="' + end + '"></strong>'
+      + button('stop-timer', end <= Date.now() ? 'Dismiss' : 'Stop', 'quiet') + '</div>').join('') + '</div>'
     + (state.version.ingredients.length ? '<details class="cook-ingredients"' + (ingredientsOpen ? ' open' : '')
       + '><summary>Ingredient checklist <span id="cook-ready-count">' + cookReadyCount() + '</span></summary>'
       + '<ul class="ingredients cook-checklist">'
       + state.version.ingredients.map((item, index) => '<li><label class="checkline"><input type="checkbox" data-change="cook-ingredient" value="'
-        + index + '"' + (state.ready.has(index) ? ' checked' : '') + '><span><strong>' + html(scaledIngredient(item, scale, metricMode).quantity)
+        + index + '"' + (ready[index] !== undefined ? ' checked' : '') + '><span><strong>' + html(scaledIngredient(item, scale, metricMode).quantity)
         + '</strong> ' + html(item.name) + (item.optional ? ' <small>Optional</small>' : '') + '</span></label></li>').join('')
       + '</ul></details>' : '');
 }
 
 function cookReadyCount() {
-  return cooking!.ready.size + ' of ' + cooking!.version.ingredients.length + ' ready';
+  return Object.keys(cooking!.progress.ready).length + ' of ' + cooking!.version.ingredients.length + ' ready';
 }
 
 function updateTimers() {
-  const host = document.querySelector('#timers');
-  for (const [id, timer] of timers) {
-    if (timer.end <= Date.now()) {
-      message(timer.label + ' is done.');
-      timers.delete(id);
+  const now = Date.now();
+  for (const [recipe, progress] of Object.entries(savedCooks)) {
+    for (const [step, end] of Object.entries(progress.timers)) {
+      if (end > lastTimerCheck && end <= now) {
+        const title = byId('recipe', recipe)?.data.title;
+        if (title) message(title + ' · Step ' + (Number(step) + 1) + ' timer is done.');
+      }
     }
   }
-  if (!host) return;
-  host.innerHTML = [...timers].map(([id, timer]) => {
-    const seconds = Math.max(0, Math.ceil((timer.end - Date.now()) / 1000));
-    return '<div ' + actions(id) + '><span>' + html(timer.label) + '</span><strong>'
-      + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + '</strong>'
-      + button('stop-timer', 'Stop', 'quiet') + '</div>';
-  }).join('');
+  lastTimerCheck = now;
+  for (const clock of app.querySelectorAll<HTMLElement>('[data-timer-end]')) {
+    const seconds = Math.max(0, Math.ceil((Number(clock.dataset.timerEnd) - now) / 1000));
+    if (seconds) clock.textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+    else if (clock.textContent !== 'Done') {
+      clock.textContent = 'Done';
+      clock.nextElementSibling!.textContent = 'Dismiss';
+    }
+  }
 }
 
 type EditorSubmit = (data: FormData, form: HTMLFormElement) => unknown | Promise<unknown>;
@@ -923,6 +944,7 @@ function signInScreen(reason = '') {
 
 async function start() {
   if (setupError) { signInScreen(); return; }
+  let cookingOwner = 'preview';
   if (localPreview) {
     store = new Store(null, null);
   } else if (client) {
@@ -931,10 +953,13 @@ async function start() {
     const { data: { user }, error: userError } = await client.auth.getUser();
     if (userError || !user) { signInScreen('Your session expired. Sign in again.'); return; }
     account = user.email ?? 'Private account';
+    cookingOwner = user.id;
     store = new Store(client, user.id);
   }
   try {
     await store?.load();
+    cookingStorageKey = 'foodbank.cooking.v1.' + cookingOwner;
+    savedCooks = readSavedCooks();
     render();
   } catch (error) { signInScreen(errorText(error)); }
 }
@@ -969,10 +994,61 @@ function saveFoodLog(row: Entry<'recipe'>, version: Pick<Version, 'name'> & Part
       } else history.unshift(entry);
       history.sort((a, b) => b.date.localeCompare(a.date));
       await store!.update({ ...latest, data: { ...latest.data, history } });
-      if (!previous) stopCooking();
+      if (!previous && cooking?.entry.id === row.id) {
+        saveCook(row.id);
+        stopCooking();
+      }
       render();
       message(previous ? 'Cooking entry updated.' : 'Cooking entry saved.');
     });
+}
+
+function readSavedCooks(fallback: Record<string, CookProgress> = {}): Record<string, CookProgress> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(cookingStorageKey) ?? '{}');
+    return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+  } catch { return fallback; }
+}
+
+function saveCook(id: string, progress?: CookProgress) {
+  savedCooks = readSavedCooks(savedCooks);
+  delete savedCooks[id];
+  if (progress) savedCooks[id] = progress;
+  try { localStorage.setItem(cookingStorageKey, JSON.stringify(savedCooks)); }
+  catch { message('Cooking progress could not be saved on this device.', true); }
+}
+
+function cookingVersion(entry: Entry<'recipe'>, progress?: CookProgress) {
+  return entry.data.versions.find(version => version.id === progress?.versionId && version.steps.length);
+}
+
+function ingredientSignature(version: Version, index: number) {
+  const item = version.ingredients[index];
+  return item ? JSON.stringify([item.name, item.amount, item.unit, item.note, item.optional]) : undefined;
+}
+
+async function beginCooking(entry: Entry<'recipe'>, version: Version, progress: CookProgress) {
+  recipeId = entry.id;
+  page = 'Recipes';
+  versionId = version.id;
+  recipeServings = progress.servings;
+  cookingQueueId = progress.queueId;
+  metricMode = progress.metric;
+  progress.step = Math.min(Math.max(progress.step, 0), version.steps.length - 1);
+  progress.ready = Object.fromEntries(Object.entries(progress.ready)
+    .filter(([index, signature]) => ingredientSignature(version, Number(index)) === signature));
+  cooking = { entry, version, progress };
+  saveCook(entry.id, progress);
+  render();
+  window.scrollTo(0, 0);
+  try { if ('wakeLock' in navigator) wake = await navigator.wakeLock.request('screen'); } catch { /* optional on some browsers */ }
+}
+
+function moveCookStep(step: number) {
+  if (!cooking || !cooking.version.steps[step]) return;
+  cooking.progress.step = step;
+  saveCook(cooking.entry.id, cooking.progress);
+  render();
 }
 
 function stopCooking() {
@@ -1128,7 +1204,7 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
     const row = cooking?.entry ?? byId('recipe', id || recipeId);
     if (!row) return;
     const version = cooking?.version ?? findVersion(row.data, id ? undefined : versionId);
-    const servings = cooking ? cooking.servings : id ? version.servings : recipeServings ?? version.servings;
+    const servings = cooking ? cooking.progress.servings : id ? version.servings : recipeServings ?? version.servings;
     saveFoodLog(row, version, servings);
   },
   'edit-cook-log': target => {
@@ -1273,27 +1349,47 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
     review = true;
     navigate('Shopping');
   },
-  'start-cook': async () => {
+  'start-cook': () => {
     const entry = byId('recipe', recipeId);
     if (!entry) return;
     const version = findVersion(entry.data, versionId);
     if (!version.steps.length) return;
-    cooking = { entry, version, servings: recipeServings ?? version.servings, step: 0, ready: new Set() };
-    render();
-    try { if ('wakeLock' in navigator) wake = await navigator.wakeLock.request('screen'); } catch { /* optional on some browsers */ }
+    return beginCooking(entry, version, { versionId: version.id, servings: recipeServings ?? version.servings,
+      step: 0, ready: {}, timers: {}, queueId: cookingQueueId, metric: metricMode });
   },
-  'stop-cook': () => { stopCooking(); render(); },
-  'next-step': () => { if (cooking) cooking.step++; render(); },
-  'previous-step': () => { if (cooking) cooking.step--; render(); },
+  'resume-cook': (_, id) => {
+    const entry = byId('recipe', id || recipeId);
+    if (!entry) return;
+    const progress = savedCooks[entry.id];
+    const version = cookingVersion(entry, progress);
+    if (version) return beginCooking(entry, version, progress);
+  },
+  'discard-cook': () => {
+    const id = recipeId;
+    editor('Discard cooking progress?', '<p>This clears the saved step, ingredient checks, and timers for this cook.</p>', 'Discard progress', () => {
+      saveCook(id);
+      render();
+    });
+  },
+  'stop-cook': () => { stopCooking(); render(); window.scrollTo(0, 0); },
+  'next-step': () => { if (cooking) moveCookStep(cooking.progress.step + 1); },
+  'previous-step': () => { if (cooking) moveCookStep(cooking.progress.step - 1); },
   'start-timer': () => {
     if (!cooking) return;
-    const minutes = cooking.version.steps[cooking.step].minutes;
+    const { entry, progress } = cooking;
+    const minutes = cooking.version.steps[progress.step].minutes;
     if (!minutes) return;
-    const key = cooking.entry.id + ':' + cooking.version.id + ':' + cooking.step;
-    timers.set(key, { end: Date.now() + minutes * 60_000, label: cooking.entry.data.title + ' · Step ' + (cooking.step + 1) });
-    updateTimers();
+    progress.timers[progress.step] = Date.now() + minutes * 60_000;
+    saveCook(entry.id, progress);
+    render();
+    app.querySelector<HTMLButtonElement>('[data-action="start-timer"]')?.focus();
   },
-  'stop-timer': (_, id) => { timers.delete(id); updateTimers(); },
+  'stop-timer': (_, id) => {
+    if (!cooking) return;
+    delete cooking.progress.timers[Number(id)];
+    saveCook(cooking.entry.id, cooking.progress);
+    render();
+  },
   backup: () => editor('Export kitchen', '<p>Download a JSON backup of your recipes and versions, cooking notes, staples, plans, and shopping lists.</p>'
     + '<p>The file contains your private kitchen data. Keep it somewhere you trust.</p>', 'Download JSON', () => {
     const file = new Blob([JSON.stringify({ format: 'foodbank-backup-v1', entries: store!.entries }, null, 2)], { type: 'application/json' });
@@ -1311,7 +1407,8 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
     cupboards.clear();
     previousShopping = null;
     queueSelection.clear();
-    timers.clear();
+    savedCooks = {};
+    cookingStorageKey = '';
     recipeId = '';
     shopId = '';
     signInScreen();
@@ -1466,11 +1563,13 @@ document.addEventListener('change', async event => {
     }
     if (action === 'trip-picker') { shopId = field.value; boughtOpen = false; render(); return; }
     if (action === 'shop-destination') { shopDestination = field.value; render(); return; }
-    if (action === 'cook-step' && cooking) { cooking.step = Number(field.value); render(); return; }
+    if (action === 'cook-step') { moveCookStep(Number(field.value)); return; }
     if (action === 'cook-ingredient' && cooking && field instanceof HTMLInputElement) {
       const index = Number(field.value);
-      if (field.checked) cooking.ready.add(index);
-      else cooking.ready.delete(index);
+      const signature = ingredientSignature(cooking.version, index);
+      if (field.checked && signature !== undefined) cooking.progress.ready[index] = signature;
+      else delete cooking.progress.ready[index];
+      saveCook(cooking.entry.id, cooking.progress);
       app.querySelector('#cook-ready-count')!.textContent = cookReadyCount();
       return;
     }
