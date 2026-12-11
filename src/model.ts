@@ -5,15 +5,18 @@ export type Version = {
   prep: number | null; cook: number | null; total: number | null;
   ingredients: Ingredient[]; steps: Step[];
 };
-export type CookNote = { date: string; version: string; servings: number | null; note: string };
+export type CookNote = { date: string; version: string; servings: number | null; note: string; queueId?: string };
 export type Recipe = {
-  title: string; source: string; sourceKey: string; tags: string[];
+  title: string; source: string; sourceKey: string; tags: string[]; image?: string;
   favorite: boolean; shortlist: boolean; preferred: string;
   versions: Version[]; history: CookNote[];
 };
 export type Staple = { name: string; status: 'Low' | 'Medium' | 'Plenty' };
 export type Selection = { recipeId: string; versionId: string; servings: number | null };
-export type Plan = { date: string; selection: Selection; weeklyTry: boolean; note: string };
+export type ScheduledPlan = { date: string; selection: Selection; weeklyTry: boolean; note: string };
+export type QueuedDish = { id: string; selection: Selection; date: string; note: string };
+export type Plan = ScheduledPlan | { queue: QueuedDish[] };
+export const queueLimit = 10;
 export type ShoppingItem = { name: string; quantity: string; sources: string[]; checked: boolean; shopId: string };
 export type ShoppingTrip = { title: string; date: string; selections: Selection[]; finished?: string; created?: string };
 

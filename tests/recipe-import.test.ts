@@ -5,6 +5,12 @@ import { findVersion, sourceKey } from '../src/model.ts';
 import { parseIngredient, scaledIngredient, servingScale } from '../src/quantities.ts';
 import { extractRecipe, recipeSource } from '../supabase/functions/import-recipe/extract.ts';
 
+test('Codex imports keep HTTPS publisher photos and skip unsafe image links', () => {
+  const valid = 'https://example.com/noodles.jpg';
+  assert.equal(makeRecipe({ title: 'Noodles', image: ['javascript:alert(1)', { url: valid }] }).image, valid);
+  assert.equal(makeRecipe({ title: 'Noodles', image: 'http://example.com/noodles.jpg' }).image, undefined);
+});
+
 test('publisher JSON-LD retains section headings and orders positioned siblings', () => {
   const structured = {
     '@type': 'Recipe', name: 'Layered dessert', recipeYield: '4 porsjoner (ett glass hver)',

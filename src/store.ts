@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { Data, Entry, Kind } from './model.ts';
+import { queueLimit } from './model.ts';
+import type { Data, Entry, Kind, QueuedDish, ScheduledPlan } from './model.ts';
 
 const url = import.meta.env.VITE_SUPABASE_URL?.trim();
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim();
@@ -28,6 +29,26 @@ export class Store {
 
   all<K extends Kind>(kind: K): Entry<K>[] {
     return this.entries.filter((row): row is Entry<K> => row.kind === kind);
+  }
+
+  scheduledPlans(): (Entry<'plan'> & { data: ScheduledPlan })[] {
+    return this.all('plan').filter((row): row is Entry<'plan'> & { data: ScheduledPlan } => 'date' in row.data);
+  }
+
+  queuedDishes() {
+    const row = this.all('plan').find(entry => entry.id === this.queueKey);
+    return row && 'queue' in row.data ? row.data.queue : [];
+  }
+
+  async saveQueue(queue: QueuedDish[]) {
+    if (queue.length > queueLimit) throw new Error('Up Next holds up to ' + queueLimit + ' dishes.');
+    const existing = this.all('plan').find(row => row.id === this.queueKey);
+    if (existing) await this.update({ ...existing, data: { queue } });
+    else await this.insert([draft('plan', { queue }, this.queueKey)]);
+  }
+
+  private get queueKey() {
+    return this.owner ?? '00000000-0000-4000-8000-000000000001';
   }
 
   load() {

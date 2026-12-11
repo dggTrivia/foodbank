@@ -112,7 +112,9 @@ export function makeRecipe(input: unknown, fallbackSource = ''): Recipe {
   });
   const tags = [row.tags, row.keywords, row.recipeCategory, row.recipeCuisine]
     .flatMap(list).flatMap(item => typeof item === 'string' ? item.split(/[,\n]/) : []);
-  return { title, source, sourceKey: sourceKey(source), tags: tagsFrom(tags), favorite: false, shortlist: false, preferred: version.id, versions: [version], history: [] };
+  const picture = list(row.image).map(value => clean(typeof value === 'string' ? value : object(value).url))
+    .map(safeLink).find(url => url.startsWith('https://'));
+  return { title, source, sourceKey: sourceKey(source), tags: tagsFrom(tags), image: picture, favorite: false, shortlist: false, preferred: version.id, versions: [version], history: [] };
 }
 
 export function parseBatch(text: string) {
