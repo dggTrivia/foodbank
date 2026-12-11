@@ -44,7 +44,7 @@ On Windows, Codex can prepare a private JSON batch under `.foodbank/` and import
 ./scripts/import-recipes.ps1 -Batch ./.foodbank/next-recipes.json
 ```
 
-Enter your FoodBank credentials directly into PowerShell on the first import. Subsequent imports reuse the Windows-encrypted session for the current Windows account and Supabase project. The importer uses the same account-level access controls as the website, and skips saved source links and repeated entries. A revoked session can be replaced by running the command with `-SignIn` again.
+Enter your FoodBank credentials directly into PowerShell on the first import. Subsequent imports reuse the Windows-encrypted session in `.foodbank/` for the current Windows account and Supabase project. The importer uses the same account-level access controls as the website, and skips saved source links and repeated entries. A revoked session can be replaced by running the command with `-SignIn` again.
 
 Give Codex the source links and ask it to return a batch in this format. Include useful tags supported by the source, such as cuisine, main protein, noodles, one pot, serve cold, budget-friendly, or day-before prep. Paste the JSON into **Add recipe → Codex import**, then review what to save. FoodBank adds tags from the recipe's timing, ingredients, title, and directions. Use **Write a recipe** in the same dialog for your own recipes. Quantities can be numeric or fractions. Store temperatures in the step text. Use minutes for times, and use zero-based ingredient indexes when linking amounts to steps.
 

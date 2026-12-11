@@ -26,7 +26,7 @@ if ($project -notmatch '^https://[a-z0-9-]+\.supabase\.co$' -or $key -notmatch '
 }
 
 $projectRef = ([uri]$project).Host.Split('.')[0]
-$sessionDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'FoodBank'
+$sessionDir = Join-Path $PSScriptRoot '../.foodbank'
 [void][IO.Directory]::CreateDirectory($sessionDir)
 $sessionPath = Join-Path $sessionDir "$projectRef.session"
 $lock = [IO.File]::Open("$sessionPath.lock", 'OpenOrCreate', 'ReadWrite', 'None')
