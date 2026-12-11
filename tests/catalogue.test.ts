@@ -4,7 +4,7 @@ import { catalogue, canonicalIngredient, stapleCoverage, suggestIngredients } fr
 import { makeRecipe } from '../src/imports.ts';
 import { findVersion } from '../src/model.ts';
 import { combineNeeds, foodKey, parseIngredient } from '../src/quantities.ts';
-import { recipeTags } from '../src/recipe-tags.ts';
+import { matchesRecipeTags, recipePublisher, recipeTags } from '../src/recipe-tags.ts';
 
 test('catalogue ranks partial names and spelling suggestions without changing custom text', () => {
   assert.ok(catalogue.length > 1000);
@@ -47,4 +47,16 @@ test('recipe labels preserve authored tags and reflect the chosen version', () =
   }
   assert.ok(recipeTags(recipe, { ...version, total: 80 }).includes('Over 1 hour'));
   assert.deepEqual(recipe.tags, ['Weeknight']);
+});
+
+test('source tags use publisher names and can be combined with other tags', () => {
+  const recipe = makeRecipe({ title: 'Beef phở', source: 'https://www.joshuaweissman.com/recipes/example', tags: ['Vietnamese', 'joshua weissman'] });
+  const tags = recipeTags(recipe, findVersion(recipe));
+  assert.deepEqual(tags.filter(tag => tag.toLowerCase() === 'joshua weissman'), ['Joshua Weissman']);
+  assert.equal(recipePublisher('https://example.com/stew'), 'example.com');
+  assert.equal(recipePublisher(''), '');
+  assert.equal(matchesRecipeTags(tags, ['joshua weissman', 'vietnamese'], 'all'), true);
+  assert.equal(matchesRecipeTags(tags, ['Joshua Weissman', 'Japanese'], 'all'), false);
+  assert.equal(matchesRecipeTags(tags, ['Joshua Weissman', 'Japanese'], 'any'), true);
+  assert.equal(matchesRecipeTags(tags, [], 'any'), true);
 });

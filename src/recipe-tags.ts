@@ -1,5 +1,30 @@
 import { canonicalIngredient } from './catalogue.ts';
-import { labelKey, tagsFrom, totalTime, type Recipe, type Version } from './model.ts';
+import { labelKey, safeLink, tagsFrom, totalTime, type Recipe, type Version } from './model.ts';
+
+const publisherNames = new Map(Object.entries({
+  'allrecipes.com': 'Allrecipes', 'asianinspirations.com.au': 'Asian Inspirations',
+  'delightfulplate.com': 'Delightful Plate', 'hot-thai-kitchen.com': 'Hot Thai Kitchen',
+  'japanesecookbook.com': 'Japanese Cookbook', 'joshuaweissman.com': 'Joshua Weissman',
+  'justonecookbook.com': 'Just One Cookbook', 'kingarthurbaking.com': 'King Arthur Baking',
+  'koreanbapsang.com': 'Korean Bapsang', 'maangchi.com': 'Maangchi',
+  'omnivorescookbook.com': 'Omnivore’s Cookbook', 'rasamalaysia.com': 'Rasa Malaysia',
+  'recipetineats.com': 'RecipeTin Eats', 'redhousespice.com': 'Red House Spice',
+  'sudachirecipes.com': 'Sudachi', 'thewoksoflife.com': 'The Woks of Life',
+}));
+
+export function recipePublisher(source: string) {
+  const url = safeLink(source);
+  if (!url) return '';
+  const host = new URL(url).hostname.replace(/^www\./, '');
+  return publisherNames.get(host) ?? host;
+}
+
+export function matchesRecipeTags(tags: string[], selected: string[], mode: 'all' | 'any') {
+  if (!selected.length) return true;
+  const keys = new Set(tags.map(labelKey));
+  const hasTag = (tag: string) => keys.has(labelKey(tag));
+  return mode === 'all' ? selected.every(hasTag) : selected.some(hasTag);
+}
 
 const titleTags: [RegExp, string][] = [
   [/\b(?:pasta|spaghetti|linguine|penne|macaroni|lasagn[ae]|rigatoni|gnocchi|fettuccine|ravioli)\b/i, 'Pasta'],
@@ -37,7 +62,7 @@ const ingredientTags: [RegExp, string][] = [
   [/\bmushrooms?\b/, 'Mushrooms'], [/\beggs?\b/, 'Eggs'],
 ];
 
-export function recipeTags(recipe: Pick<Recipe, 'title' | 'tags'>, version: Version) {
+export function recipeTags(recipe: Pick<Recipe, 'title' | 'tags' | 'source'>, version: Version) {
   const source = [recipe.title, ...recipe.tags].join(' ');
   const directions = version.steps.map(step => step.text).join(' ');
   const ingredients = [...new Set(version.ingredients.filter(item => !item.optional)
@@ -53,5 +78,5 @@ export function recipeTags(recipe: Pick<Recipe, 'title' | 'tags'>, version: Vers
     ...(/\b(?:serve chilled|serve cold)\b/i.test(directions) ? ['Serve cold'] : []),
     ...(/\b(?:serve hot|serve warm)\b/i.test(directions) ? ['Serve hot'] : []),
   ];
-  return tagsFrom([...recipe.tags, ...derived], 72);
+  return tagsFrom([recipePublisher(recipe.source), ...recipe.tags, ...derived], 72);
 }
