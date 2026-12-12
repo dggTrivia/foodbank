@@ -176,3 +176,30 @@ test('a kitchen backup previews and restores shopping and recipe links', async (
     await expect(restored.getByRole('dialog')).toContainText('0 to add');
   } finally { await context.close(); }
 });
+
+test('prep reminders appear before starting and stay available during a cook', async ({ page }) => {
+  await page.goto('/');
+  await btn(page, 'Add recipe').click();
+  await page.getByRole('textbox', { name: /Codex import/ }).fill(JSON.stringify({
+    title: 'Prep test pasta', servings: 2, ingredients: ['20 g butter, softened'],
+    steps: ['Marinate the chicken overnight.', 'Reserve 1/2 cup of pasta water before draining.'],
+  }));
+  await btn(page, 'Review import').click();
+  await btn(page, 'Save selected').click();
+  await expect(page.locator('.recipe-prep')).toContainText('butter, softened');
+  await btn(page, 'Start cooking').click();
+  const dialog = page.getByRole('dialog', { name: 'Before you start' });
+  await expect(dialog).toContainText('Make ahead · Step 1');
+  await expect(dialog).toContainText('During cooking · Step 2');
+  await expect(dialog).toContainText('Reserve 1/2 cup of pasta water');
+  await btn(page, 'Cancel').click();
+  await expect(page.locator('.cooking')).toHaveCount(0);
+  await btn(page, 'Start cooking').click();
+  await btn(page, 'Start cooking now').click();
+  await expect(page.locator('#current-step')).toHaveText('Step 1 of 2');
+  await page.getByText('Prep reminders', { exact: true }).click();
+  await expect(page.locator('.cook-prep')).toContainText('Reserve 1/2 cup');
+  await btn(page, 'Back to recipe').click();
+  await btn(page, 'Resume cooking').click();
+  await expect(dialog).toHaveCount(0);
+});

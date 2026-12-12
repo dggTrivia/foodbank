@@ -282,10 +282,16 @@ label { display: grid; gap: 5px; font-size: .91rem; font-weight: 600; min-width:
 .cook-controls { margin-top: 22px; }
 .cooking .ingredients { margin-bottom: 15px; }
 .cook-ingredients { margin-top: 16px; }
-.cook-notes { margin-bottom: 16px; }
+.cook-notes, .cook-prep { margin-bottom: 16px; }
+.recipe-prep { padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 16px; }
+.recipe-prep h2 { margin-bottom: 8px; }
+.prep-list { display: grid; gap: 8px; list-style: none; padding: 0; }
+.prep-list li + li { border-top: 1px solid var(--line); padding-top: 8px; }
+.prep-list small { color: var(--accent-strong); font-weight: 600; }
 .cook-resume { margin: -8px 0 14px; font-size: .9rem; }
-.cook-notes, .cook-ingredients { padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; }
-.cook-notes summary, .cook-ingredients summary { cursor: pointer; font-weight: 600; }
+.cook-notes, .cook-ingredients, .cook-prep { padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; }
+.cook-notes summary, .cook-ingredients summary, .cook-prep summary { cursor: pointer; font-weight: 600; }
+.cook-prep .prep-list { margin-top: 8px; }
 .cook-notes p { margin-top: 6px; white-space: pre-wrap; }
 .cook-preview { margin-top: 16px; font-size: .92rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .cook-preview strong { margin-right: 4px; }

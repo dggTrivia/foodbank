@@ -4,6 +4,7 @@ import { makeRecipe, parseBatch } from '../src/imports.ts';
 import { findVersion, shiftDate, sourceKey, totalTime, weekOf } from '../src/model.ts';
 import { combineNeeds, limitingScale, metric, parseIngredient, scaledIngredient, servingScale } from '../src/quantities.ts';
 import { stepAmounts, suggestedStepUses } from '../src/step-ingredients.ts';
+import { prepCheck } from '../src/prep-check.ts';
 import { approvedRecipeUrl, extractRecipe } from '../supabase/functions/import-recipe/extract.ts';
 
 test('combine scaled versions and count each supply against the total once', () => {
@@ -73,6 +74,21 @@ test('recipe view keeps spoons and existing metric units while converting US uni
   assert.equal(scaledIngredient(parseIngredient('1 cup all-purpose flour'), 1, true).quantity, '≈ 120 g');
   assert.match(scaledIngredient(parseIngredient('1 fl oz water'), 1, true).quantity, / ml$/);
   assert.match(scaledIngredient(parseIngredient('1 lb potatoes'), 1, true).quantity, / g$/);
+});
+
+test('prep reminders keep source instructions and distinguish advance prep from cooking reminders', () => {
+  const version = findVersion(makeRecipe({ title: 'Pasta', ingredients: ['80 g butter, softened'],
+    steps: [
+      'Let the sauce simmer for 2 hours. Keep leftovers in the fridge overnight.',
+      'Marinate the chicken for at least 4 hours or overnight.',
+      'Before draining, reserve 1/2 cup of pasta water.',
+    ],
+  }));
+  assert.deepEqual(prepCheck(version), [
+    { timing: 'Make ahead', text: 'Marinate the chicken for at least 4 hours or overnight.', reference: 'Step 2' },
+    { timing: 'Get ready', text: 'butter, softened', reference: 'Ingredient' },
+    { timing: 'During cooking', text: 'Before draining, reserve 1/2 cup of pasta water.', reference: 'Step 3' },
+  ]);
 });
 
 test('recipe sources deduplicate common tracking URLs and dates use Monday weeks', () => {

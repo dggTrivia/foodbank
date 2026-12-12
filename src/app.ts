@@ -14,6 +14,7 @@ import { resumeStep, stepId, timerStep } from './cook-progress.ts';
 import { mergeGrocery } from './shopping-merge.ts';
 import { planRestore, readBackup } from './backup.ts';
 import { ProgressSync, type ProgressValue } from './progress-sync.ts';
+import { prepCheck } from './prep-check.ts';
 
 const app = document.querySelector<HTMLElement>('#app')!;
 const dialog = document.querySelector<HTMLDialogElement>('#editor')!;
@@ -325,6 +326,7 @@ function renderRecipe() {
       + (resumeStep(pausedVersion.steps, savedCooks[row.id].step, savedCooks[row.id].stepId) + 1) + ' of ' + pausedVersion.steps.length + '</p>' : '')
     + (image.startsWith('https://') ? '<details class="recipe-photo"><summary>Recipe photo</summary><img loading="lazy" referrerpolicy="no-referrer" src="'
       + html(image) + '" alt="' + html(recipe.title) + '"></details>' : '')
+    + prepReminders(v)
     + '<section class="recipe-notes"><div class="recipe-section-head"><h2>Recipe notes</h2><div class="row-actions">'
     + button('edit-recipe-notes', recipe.notes ? 'Edit notes' : 'Add notes', 'quiet') + '</div></div>'
     + (recipe.notes ? '<p>' + html(recipe.notes) + '</p>' : '') + '</section>'
@@ -691,6 +693,14 @@ function renderStepAmounts(version: Version, step: Step, suggested: NonNullable<
       + (item.optional ? ' <small>Optional</small>' : '') + '</span></li>').join('') + '</ul></div>';
 }
 
+function prepReminders(version: Version, preview = false) {
+  const reminders = prepCheck(version);
+  if (!reminders.length) return '';
+  const list = '<ul class="prep-list">' + reminders.map(({ timing, text, reference }) => '<li><small>'
+    + html(timing + ' · ' + reference) + '</small><p>' + html(text) + '</p></li>').join('') + '</ul>';
+  return preview ? list : '<section class="recipe-prep"><h2>Before you start</h2>' + list + '</section>';
+}
+
 function renderCooking() {
   const state = cooking!;
   const { step: index, servings, ready, timers } = state.progress;
@@ -701,10 +711,14 @@ function renderCooking() {
   const notes = state.entry.data.notes;
   const notesOpen = app.querySelector<HTMLDetailsElement>('.cook-notes')?.open ?? true;
   const ingredientsOpen = app.querySelector<HTMLDetailsElement>('.cook-ingredients')?.open ?? false;
+  const prepOpen = app.querySelector<HTMLDetailsElement>('.cook-prep')?.open ?? false;
+  const reminders = prepReminders(state.version, true);
   return '<div class="back-row">' + button('stop-cook', icon('back') + ' Back to recipe', 'quiet') + '</div>'
     + header(state.entry.data.title, state.version.name + (servings ? ' · ' + servings + ' portions' : ''))
     + (notes ? '<details class="cook-notes"' + (notesOpen ? ' open' : '') + '><summary>Recipe notes</summary><p>'
       + html(notes) + '</p></details>' : '')
+    + (reminders ? '<details class="cook-prep"' + (prepOpen ? ' open' : '') + '><summary>Prep reminders</summary>'
+      + reminders + '</details>' : '')
     + '<section class="cooking"><div class="cook-progress"><strong id="current-step" tabindex="-1">Step ' + (index + 1) + ' of ' + state.version.steps.length + '</strong>'
     + '<label><span class="sr-only">Go to step</span><select id="cook-step">' + state.version.steps.map((_, i) => option(String(i), 'Step ' + (i + 1), String(index))).join('') + '</select></label></div>'
     + (step.section ? '<h2 class="step-section">' + html(step.section) + '</h2>' : '')
@@ -1708,8 +1722,14 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
     if (!entry) return;
     const version = findVersion(entry.data, versionId);
     if (!version.steps.length) return;
-    return beginCooking(entry, version, { versionId: version.id, servings: recipeServings ?? version.servings,
-      step: 0, ready: {}, timers: {}, queueId: cookingQueueId, metric: metricMode });
+    const progress = { versionId: version.id, servings: recipeServings ?? version.servings,
+      step: 0, ready: {}, timers: {}, queueId: cookingQueueId, metric: metricMode };
+    const reminders = prepReminders(version, true);
+    if (!reminders) return beginCooking(entry, version, progress);
+    editor('Before you start', reminders, 'Start cooking now', () => {
+      dialog.close();
+      return beginCooking(entry, version, progress);
+    });
   },
   'resume-cook': (_, id) => {
     const entry = byId('recipe', id || recipeId);
