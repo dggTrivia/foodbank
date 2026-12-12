@@ -202,4 +202,19 @@ test('prep reminders appear before starting and stay available during a cook', a
   await btn(page, 'Back to recipe').click();
   await btn(page, 'Resume cooking').click();
   await expect(dialog).toHaveCount(0);
+  await btn(page, 'Back to recipe').click();
+  await btn(page, 'Add to Up Next').click();
+  const cookDate = page.getByLabel('Cook date (optional)');
+  const tomorrow = await page.evaluate(() => {
+    const date = new Date();
+    date.setDate(date.getDate() + 1);
+    return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(value => String(value).padStart(2, '0')).join('-');
+  });
+  await cookDate.fill(tomorrow);
+  await btn(page, 'Save to Up Next').click();
+  const card = page.locator('.queue-dish');
+  await expect(card.getByText('Tonight', { exact: true })).toBeVisible();
+  await expect(card.getByText('Marinate the chicken overnight.', { exact: true })).toBeVisible();
+  await card.getByText('Other prep reminders', { exact: true }).click();
+  await expect(card.getByText(/Reserve 1\/2 cup/)).toBeVisible();
 });

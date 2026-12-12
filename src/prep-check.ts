@@ -1,4 +1,4 @@
-import type { Version } from './model.ts';
+import { shiftDate, type Version } from './model.ts';
 
 type Timing = 'Make ahead' | 'Get ready' | 'During cooking';
 type Reminder = { timing: Timing; text: string; reference: string };
@@ -47,4 +47,12 @@ export function prepCheck(version: Version): Reminder[] {
     }
   }
   return reminders.sort((a, b) => order.indexOf(a.timing) - order.indexOf(b.timing));
+}
+
+export function prepDay(text: string, cookDate: string) {
+  if (!cookDate) return undefined;
+  const days = text.match(/\b(\d{1,2}) days? (?:ahead|before)\b/i);
+  if (days) return shiftDate(cookDate, -Number(days[1]));
+  if (/\bovernight\b|\b(?:a|one|the) day (?:ahead|before)\b/i.test(text)) return shiftDate(cookDate, -1);
+  return undefined;
 }

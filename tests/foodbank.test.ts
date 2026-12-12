@@ -4,7 +4,7 @@ import { makeRecipe, parseBatch } from '../src/imports.ts';
 import { findVersion, shiftDate, sourceKey, totalTime, weekOf } from '../src/model.ts';
 import { combineNeeds, limitingScale, metric, parseIngredient, scaledIngredient, servingScale } from '../src/quantities.ts';
 import { stepAmounts, suggestedStepUses } from '../src/step-ingredients.ts';
-import { prepCheck } from '../src/prep-check.ts';
+import { prepCheck, prepDay } from '../src/prep-check.ts';
 import { approvedRecipeUrl, extractRecipe } from '../supabase/functions/import-recipe/extract.ts';
 
 test('combine scaled versions and count each supply against the total once', () => {
@@ -89,6 +89,10 @@ test('prep reminders keep source instructions and distinguish advance prep from 
     { timing: 'Get ready', text: 'butter, softened', reference: 'Ingredient' },
     { timing: 'During cooking', text: 'Before draining, reserve 1/2 cup of pasta water.', reference: 'Step 3' },
   ]);
+  assert.equal(prepDay('Marinate overnight.', '2027-01-01'), '2026-12-31');
+  assert.equal(prepDay('Prepare the filling 2 days ahead.', '2027-01-01'), '2026-12-30');
+  assert.equal(prepDay('Marinate for 4 hours.', '2027-01-01'), undefined);
+  assert.equal(prepDay('Marinate overnight.', ''), undefined);
 });
 
 test('recipe sources deduplicate common tracking URLs and dates use Monday weeks', () => {

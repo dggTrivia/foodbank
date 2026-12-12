@@ -14,7 +14,7 @@ import { resumeStep, stepId, timerStep } from './cook-progress.ts';
 import { mergeGrocery } from './shopping-merge.ts';
 import { planRestore, readBackup } from './backup.ts';
 import { ProgressSync, type ProgressValue } from './progress-sync.ts';
-import { prepCheck } from './prep-check.ts';
+import { prepCheck, prepDay } from './prep-check.ts';
 
 const app = document.querySelector<HTMLElement>('#app')!;
 const dialog = document.querySelector<HTMLDialogElement>('#editor')!;
@@ -400,6 +400,7 @@ function renderPlanner() {
           + button('queue-up', icon('chevron'), 'icon-button queue-up', 'aria-label="Move ' + html(name) + ' up"' + (index ? '' : ' disabled'))
           + button('queue-down', icon('chevron'), 'icon-button queue-down', 'aria-label="Move ' + html(name) + ' down"' + (index === queue.length - 1 ? ' disabled' : ''))
           + button('queue-edit', 'Edit', 'quiet', 'aria-label="Edit ' + html(name) + ' in Up Next"') + '</div></div>'
+          + (version ? queuedPrep(version, dish.date) : '')
           + '<div class="queue-ingredients">' + (checkNames.length ? '<p><strong>' + checkNames.length + ' to check</strong> · ' + html(checkNames.join(', ')) + '</p>'
           : '<p>' + (needs.length ? 'All required ingredients are tracked in stock. Check amounts before shopping.' : 'No required ingredients recorded.') + '</p>')
           + (needs.length ? '<details><summary>Ingredients and amounts</summary><ul>' + needs.map(need => {
@@ -408,6 +409,23 @@ function renderPlanner() {
               + '</span><small>' + html(level ? level + ' in Staples' : 'Untracked') + '</small></li>';
           }).join('') + '</ul></details>' : '') + '</div></li>';
       }).join('') + '</ol>' : empty('What do you want to cook next?', 'Add a recipe, then select dishes to check their ingredients together.', button('queue-add', 'Add your first dish', 'primary')));
+}
+
+function queuedPrep(version: Version, cookDate: string) {
+  const reminders = prepCheck(version);
+  if (!reminders.length) return '';
+  const today = dateKey();
+  const makeAhead = reminders.filter(item => item.timing === 'Make ahead');
+  const later = reminders.filter(item => item.timing !== 'Make ahead');
+  const ahead = makeAhead.map(item => {
+    const due = prepDay(item.text, cookDate);
+    const label = !due ? 'Make ahead' : due === today ? (/\bovernight\b/i.test(item.text) ? 'Tonight' : 'Today')
+      : due < today ? 'Prep date passed · ' + dateLabel(due, true) : 'Prep on ' + dateLabel(due, true);
+    return '<li><strong>' + html(label) + '</strong><p>' + html(item.text) + '</p></li>';
+  }).join('');
+  const other = later.length ? '<details><summary>' + (ahead ? 'Other prep reminders' : 'Prep reminders') + '</summary><ul class="prep-list">'
+    + later.map(item => '<li><small>' + html(item.timing) + '</small><p>' + html(item.text) + '</p></li>').join('') + '</ul></details>' : '';
+  return '<div class="queue-prep">' + (ahead ? '<ul class="prep-list" aria-label="Make-ahead prep">' + ahead + '</ul>' : '') + other + '</div>';
 }
 
 function renderCalendar(tabs: string) {

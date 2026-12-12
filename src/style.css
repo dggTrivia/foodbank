@@ -222,6 +222,9 @@ label { display: grid; gap: 5px; font-size: .91rem; font-weight: 600; min-width:
 .queue-up svg { transform: rotate(-90deg); }
 .queue-down svg { transform: rotate(90deg); }
 .queue-ingredients { margin: 8px 0 0 46px; font-size: .9rem; }
+.queue-prep { margin: 10px 0 0 46px; font-size: .9rem; }
+.queue-prep > .prep-list { padding: 8px 10px; background: var(--tint); border-radius: 8px; }
+.queue-prep summary { padding: 4px 0; cursor: pointer; color: var(--accent); }
 .queue-ingredients strong { color: var(--ink); }
 .queue-ingredients summary { cursor: pointer; color: var(--accent); padding: 5px 0; }
 .queue-ingredients ul { list-style: none; padding: 0; }
@@ -364,7 +367,7 @@ dialog footer { justify-content: end; border-top: 1px solid var(--line); }
   .queue-dish-head { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 4px 8px; }
   .queue-check { min-width: 32px; }
   .queue-actions { grid-column: 2; }
-  .queue-ingredients { margin-left: 40px; }
+  .queue-ingredients, .queue-prep { margin-left: 40px; }
   .layout { display: flex; flex-direction: column; }
   .sidebar { position: static; height: auto; gap: 10px; border-right: 0; border-bottom: 1px solid var(--line); padding: 12px 14px 8px; overflow: visible; }
   .sidebar .brand { margin: 0; gap: 10px; font-size: 1.34rem; }
