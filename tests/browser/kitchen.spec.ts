@@ -244,6 +244,7 @@ test('shopping groups remaining groceries by aisle and copies only what is left'
 
 test('ingredient filters add up and can be removed one at a time', async ({ page }) => {
   await examples(page);
+  await page.getByText('More filters', { exact: true }).click();
   const ingredient = page.getByRole('combobox', { name: 'Uses ingredients' });
   await ingredient.fill('chickpeas');
   await page.getByRole('option', { name: /^chickpeas Grains/i }).click();
@@ -255,6 +256,38 @@ test('ingredient filters add up and can be removed one at a time', async ({ page
   await expect(btn(page, salad)).toHaveCount(0);
   await btn(page, 'Remove ingredient filter: garlic').click();
   await expect(btn(page, salad)).toBeVisible();
+});
+
+test('what can I cook uses staples and temporary checks with exact missing ingredient counts', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 780 });
+  await examples(page);
+  await btn(page, 'Staples').click();
+  await btn(page, 'Add staple').click();
+  await page.getByRole('combobox', { name: 'Ingredient' }).fill('olive oil');
+  await btn(page, 'Save staple').click();
+  await btn(page, 'Recipes').click();
+  await btn(page, 'What can I cook?').click();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  const extra = page.getByRole('combobox', { name: 'On hand today' });
+  for (const item of ['onion', 'garlic', 'pasta']) {
+    await extra.fill(item);
+    await extra.press('Enter');
+  }
+  const pastaCard = page.locator('.recipe-row').filter({ has: btn(page, pasta) });
+  await expect(pastaCard).toContainText('Check 1 · crushed tomatoes');
+  await expect(btn(page, salad)).toHaveCount(0);
+  const count = page.getByRole('combobox', { name: 'Ingredients to check' });
+  await count.selectOption('2');
+  await expect(pastaCard).toHaveCount(0);
+  await btn(page, 'Remove on hand: garlic').click();
+  await expect(pastaCard).toContainText('Check 2');
+  await count.selectOption('up-to-2');
+  await btn(page, 'I have garlic').click();
+  await btn(page, 'I have crushed tomatoes').click();
+  await count.selectOption('0');
+  await expect(pastaCard).toContainText('Ingredients covered');
+  await btn(page, 'Staples').click();
+  await expect(page.locator('.shopping-items li')).toHaveCount(1);
 });
 
 test('private links reopen a saved version and switching dishes preserves steps and timers', async ({ page, context }) => {

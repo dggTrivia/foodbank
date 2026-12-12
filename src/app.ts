@@ -17,6 +17,7 @@ import { ProgressSync, type ProgressValue } from './progress-sync.ts';
 import { prepCheck, prepDay } from './prep-check.ts';
 import { shoppingAisles, shoppingText } from './shopping-view.ts';
 import { linkedRecipe, recipeLink } from './recipe-link.ts';
+import { cookMatch, cookMatchSuggestions } from './cook-match.ts';
 
 const app = document.querySelector<HTMLElement>('#app')!;
 const dialog = document.querySelector<HTMLDialogElement>('#editor')!;
@@ -39,6 +40,9 @@ const ownRecipes = 'My recipes';
 let tagMatch: 'all' | 'any' = 'all';
 let quick = '';
 let recipeIngredients: string[] = [];
+let cookFinder = false;
+let cookMissing = 'up-to-2';
+let extraIngredients: string[] = [];
 let recipeSort = '';
 let recipeId = '';
 let versionId = '';
@@ -188,18 +192,20 @@ function render() {
 function renderRecipeResults() {
   const all = store!.all('recipe');
   const staples = new Map(store!.all('staple').map(row => [foodKey(row.data.name), row.data.status]));
+  const extras = new Set(extraIngredients.map(foodKey));
   const rowsWithDetails = all.map(row => {
     const version = findVersion(row.data);
     const lastCooked = row.data.history[0]?.date ?? '';
     const rating = row.data.history.find(log => log.rating !== undefined)?.rating;
     return { ...row, version, tags: recipeTags(row.data, version), publisher: recipePublisher(row.data.source),
-      coverage: stapleCoverage(version.ingredients, staples), lastCooked, rating };
+      coverage: stapleCoverage(version.ingredients, staples), lastCooked, rating,
+      match: cookFinder ? cookMatch(version.ingredients, staples, extras) : undefined };
   });
   const wanted = recipeIngredients.map(foodKey);
   const filterMatch = (recipe: Recipe, view: Filter) => view === 'All recipes' || (view === 'Cooked' && recipe.history.length > 0)
     || (view === 'Not cooked yet' && !recipe.history.length) || (view === 'Favorites' && recipe.favorite)
     || (view === 'Shortlist' && recipe.shortlist);
-  const rows = rowsWithDetails.filter(({ data: recipe, version, tags, publisher, coverage }) => {
+  const matchingFilters = rowsWithDetails.filter(({ data: recipe, version, tags, publisher, coverage }) => {
     const ingredientKeys = version.ingredients.map(item => foodKey(item.name));
     const searchable = [recipe.title, publisher, ...tags, ...version.ingredients.map(i => i.name), ...ingredientKeys, recipe.notes, ...recipe.history.map(item => item.note)].join(' ');
     return filterMatch(recipe, filter) && (labelKey(searchable).includes(labelKey(query)) || ingredientKeys.includes(foodKey(query)))
@@ -208,8 +214,11 @@ function renderRecipeResults() {
       && wanted.every(ingredient => ingredientKeys.includes(ingredient))
       && (quick !== 'quick' || (totalTime(version) !== null && totalTime(version)! < 30))
       && (quick !== 'few' || (coverage.required > 0 && coverage.required < 8));
-  }).sort((a, b) => {
+  });
+  const rows = matchingFilters.filter(({ match }) => !cookFinder || !!(match?.required
+    && (cookMissing === 'up-to-2' ? match.checks.length <= 2 : match.checks.length === Number(cookMissing)))).sort((a, b) => {
     const byTitle = a.data.title.localeCompare(b.data.title);
+    if (a.match && b.match && a.match.checks.length !== b.match.checks.length) return a.match.checks.length - b.match.checks.length;
     if (recipeSort === 'rating') return (b.rating ?? 0) - (a.rating ?? 0) || byTitle;
     if (filter === 'Cooked' && !recipeSort) return b.lastCooked.localeCompare(a.lastCooked) || byTitle;
     if (recipeSort === 'total' || recipeSort === 'prep' || recipeSort === 'cook') {
@@ -225,7 +234,7 @@ function renderRecipeResults() {
     }
     return byTitle;
   });
-  const cards = rows.map(({ id, data, version: v, tags, publisher, coverage, lastCooked, rating }) => {
+  const cards = rows.map(({ id, data, version: v, tags, publisher, coverage, lastCooked, rating, match }) => {
     const sortedTime = recipeSort === 'prep' ? v.prep : recipeSort === 'cook' ? v.cook : null;
     const meta = [publisher, sortedTime === null ? '' : sortedTime + ' min ' + recipeSort,
       totalTime(v) === null ? '' : totalTime(v) + ' min total', v.servings ? v.servings + ' servings' : '',
@@ -239,7 +248,9 @@ function renderRecipeResults() {
       + (meta ? '<p>' + html(meta) + '</p>' : '')
       + (lastCooked && (filter === 'Cooked' || recipeSort === 'rating') ? '<div class="cook-summary"><small>Last cooked '
         + cookDate(lastCooked) + '</small>' + (rating === undefined ? '' : ratingStars(rating)) + '</div>' : '')
-      + (pantry ? '<p>' + html(pantry) + '</p>' : '')
+      + (match ? '<p class="cook-match-line"><strong>' + (match.checks.length ? 'Check ' + match.checks.length : 'Ingredients covered') + '</strong>'
+        + (match.checks.length ? ' · ' + html(match.checks.map(item => item.name + (item.low ? ' (low)' : '')).join(', ')) : '') + '</p>'
+        : pantry ? '<p>' + html(pantry) + '</p>' : '')
       + (tags.length ? '<div class="tags">' + tags.slice(0, 4).map(name => '<span>' + html(name) + '</span>').join('') + '</div>' : '')
       + '</div><div class="row-actions" ' + actions(id) + '>' + toggle('favorite', 'heart', 'Favorite ' + data.title, data.favorite)
       + toggle('shortlist', 'bookmark', 'Shortlist ' + data.title, data.shortlist)
@@ -249,7 +260,12 @@ function renderRecipeResults() {
       + button('addshop', icon('basket'), 'icon-button', 'title="Add to shop" aria-label="Add ' + html(data.title) + ' to shop"')
       + '</div></article>';
   }).join('');
-  return (recipeSort === 'staples' ? '<p><small>Based on your staple levels. Review quantities before shopping.</small></p>' : '')
+  const suggestions = cookFinder ? cookMatchSuggestions(matchingFilters.flatMap(row => row.match ? [row.match] : [])) : [];
+  return (cookFinder ? '<p class="recipe-results-count" role="status">' + rows.length + (rows.length === 1 ? ' recipe matches' : ' recipes match') + '</p>'
+    + (suggestions.length ? '<div class="cook-finder-picks"><small>Have any of these?</small><div class="row-actions">'
+      + suggestions.map(({ name }) => button('have-ingredient', html(name), 'ingredient-chip',
+        'data-ingredient="' + html(name) + '" aria-label="I have ' + html(name) + '"')).join('') + '</div></div>' : '')
+    : recipeSort === 'staples' ? '<p><small>Based on your staple levels. Review quantities before shopping.</small></p>' : '')
     + (selectedSources.length ? '<div class="active-tag-filters"><span>Source</span><div class="tags">'
       + selectedSources.map(name => '<span>' + html(name) + '</span>').join('') + '</div>' + button('clear-sources', 'Clear sources', 'quiet') + '</div>' : '')
     + (selectedTags.length ? '<div class="active-tag-filters"><span>' + (tagMatch === 'all' ? 'All of' : 'Any of') + '</span><div class="tags">'
@@ -257,7 +273,11 @@ function renderRecipeResults() {
     + (selection.size ? '<div class="selection-bar"><strong>' + selection.size + ' selected for shopping</strong>'
       + button('goto-review', 'Review ingredients ' + icon('chevron'), 'primary') + '</div>' : '')
     + (cards ? '<div class="recipe-list">' + cards + '</div>'
-      : all.length && filter === 'Cooked' && !rowsWithDetails.some(row => row.lastCooked)
+      : cookFinder && all.length
+        ? empty('No matches yet', 'Add a few things you have on hand or widen your search.',
+          (cookMissing !== 'up-to-2' ? button('cook-up-to-two', 'Show up to 2 to check') : '')
+          + (filter !== 'All recipes' || query || moreFiltersCount() ? button('reset-filters', 'Clear recipe filters', 'quiet') : ''))
+        : all.length && filter === 'Cooked' && !rowsWithDetails.some(row => row.lastCooked)
         ? empty('You haven’t logged any cooking yet', 'Open a recipe and choose Log cooking to record the date and rate it.',
           button('filter', 'See recipes to cook', '', 'data-filter="Not cooked yet"'))
         : empty(all.length ? 'No recipes here yet' : 'Your recipe book is empty',
@@ -280,18 +300,22 @@ function renderRecipes() {
     + '<div class="tabs" aria-label="Recipe views">' + filters.map(name => button('filter', html(name), name === filter ? 'selected' : '',
       'data-filter="' + html(name) + '" aria-pressed="' + (name === filter) + '"')).join('') + '</div>'
     + '<form id="search" class="filters"><label class="search-field">' + icon('search') + '<input type="search" name="query" placeholder="Search recipes, ingredients or tags" aria-label="Search recipes" value="' + html(query) + '"></label>'
-    + button('filter-source', filterLabel('Source', selectedSources.length), '', 'aria-haspopup="dialog"')
-    + button('filter-tags', filterLabel('Tags', selectedTags.length), '', 'aria-haspopup="dialog"')
-    + '<select name="quick" aria-label="Recipe filter">' + option('', 'All times and sizes', quick) + option('quick', 'Under 30 min', quick)
-    + option('few', 'Fewer than 8 ingredients', quick) + '</select>'
-    + '<div class="ingredient-filters">' + catalogueField('recipe-ingredient', 'Uses ingredients', 'filter', '', 'e.g. chickpeas')
+    + button('cook-finder', 'What can I cook?', cookFinder ? 'selected' : '', 'aria-pressed="' + cookFinder + '" aria-controls="cook-finder"')
     + '<label>Sort by<select name="sort">' + option('', filter === 'Cooked' ? 'Last cooked' : 'Recipe name', recipeSort)
     + (filter === 'Cooked' ? option('name', 'Recipe name', recipeSort) : '')
     + option('total', 'Total time', recipeSort) + option('prep', 'Prep time', recipeSort) + option('cook', 'Cook time', recipeSort)
     + option('rating', 'Highest rating', recipeSort)
     + option('staples', 'Fewest ingredients to check', recipeSort) + option('fewest', 'Fewest ingredients', recipeSort)
-    + option('publisher', 'Source website', recipeSort) + '</select></label></div>'
-    + '<div class="ingredient-chips" id="recipe-ingredients">' + ingredientFilterChips() + '</div></form>'
+    + option('publisher', 'Source website', recipeSort) + '</select></label>'
+    + '<details class="recipe-more-filters"' + (selectedSources.length || selectedTags.length || quick || recipeIngredients.length ? ' open' : '') + '>'
+    + '<summary id="more-filters-label">' + moreFiltersLabel() + '</summary><div class="row-actions">'
+    + button('filter-source', filterLabel('Source', selectedSources.length), '', 'aria-haspopup="dialog"')
+    + button('filter-tags', filterLabel('Tags', selectedTags.length), '', 'aria-haspopup="dialog"')
+    + '<select name="quick" aria-label="Recipe filter">' + option('', 'All times and sizes', quick) + option('quick', 'Under 30 min', quick)
+    + option('few', 'Fewer than 8 ingredients', quick) + '</select></div>'
+    + catalogueField('recipe-ingredient', 'Uses ingredients', 'filter', '', 'e.g. chickpeas')
+    + '<div class="ingredient-chips" id="recipe-ingredients">' + ingredientFilterChips() + '</div></details></form>'
+    + '<div id="cook-finder">' + cookFinderPanel() + '</div>'
     + '<div id="recipe-results">' + renderRecipeResults() + '</div>';
 }
 
@@ -300,8 +324,45 @@ function refreshRecipeResults() {
   if (!results) return;
   results.innerHTML = renderRecipeResults();
   app.querySelector('#recipe-ingredients')!.innerHTML = ingredientFilterChips();
+  app.querySelector('#more-filters-label')!.textContent = moreFiltersLabel();
   app.querySelector('[data-action="filter-source"]')!.textContent = filterLabel('Source', selectedSources.length);
   app.querySelector('[data-action="filter-tags"]')!.textContent = filterLabel('Tags', selectedTags.length);
+}
+
+function moreFiltersCount() {
+  return selectedSources.length + selectedTags.length + recipeIngredients.length + Number(!!quick);
+}
+
+function moreFiltersLabel() {
+  return filterLabel('More filters', moreFiltersCount());
+}
+
+function onHandChips() {
+  return extraIngredients.map(name => button('remove-on-hand', html(name) + ' ' + icon('x'), 'ingredient-chip',
+    'data-ingredient="' + html(name) + '" aria-label="Remove on hand: ' + html(name) + '"')).join('');
+}
+
+function cookFinderPanel() {
+  if (!cookFinder) return '';
+  return '<section class="cook-finder-panel" aria-label="What can I cook?">'
+    + '<p>Uses Medium and Plenty staples and assumes you have water. Add anything else you have today.</p>'
+    + '<form id="cook-on-hand">' + catalogueField('cook-extra', 'On hand today', 'filter', '', 'e.g. eggs or noodles')
+    + '<button type="submit" class="button">Add</button></form>'
+    + '<div class="ingredient-chips" id="cook-on-hand-chips">' + onHandChips() + '</div>'
+    + '<label>Ingredients to check<select id="cook-missing">' + option('up-to-2', 'Up to 2', cookMissing)
+    + option('0', 'None', cookMissing) + option('1', 'Exactly 1', cookMissing) + option('2', 'Exactly 2', cookMissing) + '</select></label>'
+    + '<small>Low and untracked ingredients count as items to check. Confirm quantities before cooking.</small></section>';
+}
+
+function changeOnHand(value: string, remove = false) {
+  const name = canonicalIngredient(value.trim());
+  if (!name) return;
+  const key = foodKey(name);
+  if (remove) extraIngredients = extraIngredients.filter(item => foodKey(item) !== key);
+  else if (!extraIngredients.some(item => foodKey(item) === key)) extraIngredients.push(name);
+  const chips = app.querySelector('#cook-on-hand-chips');
+  if (chips) chips.innerHTML = onHandChips();
+  refreshRecipeResults();
 }
 
 function ingredientFilterChips() {
@@ -1539,6 +1600,27 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
   open: (_, id) => openRecipe(id),
   filter: target => { filter = target.dataset.filter as Filter; render(); },
   'reset-filters': () => { filter = 'All recipes'; query = ''; selectedTags = []; selectedSources = []; tagMatch = 'all'; quick = ''; recipeIngredients = []; recipeSort = ''; render(); },
+  'cook-finder': target => {
+    cookFinder = !cookFinder;
+    target.setAttribute('aria-pressed', String(cookFinder));
+    target.classList.toggle('selected', cookFinder);
+    app.querySelector('#cook-finder')!.innerHTML = cookFinderPanel();
+    refreshRecipeResults();
+  },
+  'cook-up-to-two': () => {
+    cookMissing = 'up-to-2';
+    const field = app.querySelector<HTMLSelectElement>('#cook-missing');
+    if (field) { field.value = cookMissing; field.focus(); }
+    refreshRecipeResults();
+  },
+  'have-ingredient': target => {
+    changeOnHand(target.dataset.ingredient ?? '');
+    app.querySelector<HTMLInputElement>('#cook-extra')?.focus();
+  },
+  'remove-on-hand': target => {
+    changeOnHand(target.dataset.ingredient ?? '', true);
+    app.querySelector<HTMLInputElement>('#cook-extra')?.focus();
+  },
   'remove-ingredient-filter': target => {
     recipeIngredients = recipeIngredients.filter(name => name !== target.dataset.ingredient);
     refreshRecipeResults();
@@ -1927,6 +2009,9 @@ const clickHandlers: Record<string, (target: HTMLElement, id: string) => unknown
     cookingStorageKey = '';
     recipeId = '';
     shopId = '';
+    cookFinder = false;
+    cookMissing = 'up-to-2';
+    extraIngredients = [];
     signInScreen();
   },
 };
@@ -1967,6 +2052,12 @@ document.addEventListener('submit', async event => {
     const field = form.querySelector<HTMLInputElement>('#recipe-ingredient')!;
     const added = document.activeElement === field && addIngredientFilter(field);
     if (readRecipeFilters(data) || added) refreshRecipeResults();
+    return;
+  }
+  if (form.id === 'cook-on-hand') {
+    changeOnHand(text(data, 'ingredient'));
+    form.reset();
+    form.querySelector('input')?.focus();
     return;
   }
   busy = true;
@@ -2053,6 +2144,7 @@ document.addEventListener('change', async event => {
     return;
   }
   if (!store || busy) return;
+  if (field.id === 'cook-missing') { cookMissing = field.value; refreshRecipeResults(); return; }
   if (field.form?.id === 'search') {
     const added = field instanceof HTMLInputElement && field.name === 'ingredient' && addIngredientFilter(field);
     if (readRecipeFilters(new FormData(field.form)) || added) refreshRecipeResults();

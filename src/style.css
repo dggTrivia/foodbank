@@ -114,8 +114,24 @@ main { width: 100%; max-width: 1180px; margin-inline: auto; padding: 54px clamp(
 .active-tag-filters .tags { margin-top: 0; }
 .tag-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 4px 12px; }
 .tag-options label { min-height: 36px; padding: 4px; cursor: pointer; overflow-wrap: anywhere; }
-.ingredient-filters { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; width: 100%; }
-.ingredient-filters .catalogue-field { flex: 1 1 180px; }
+.recipe-more-filters { flex-basis: 100%; min-width: 0; }
+.recipe-more-filters summary { width: fit-content; padding: 5px 0; cursor: pointer; color: var(--accent-strong); }
+.recipe-more-filters .catalogue-field { max-width: 360px; margin-block: 8px; }
+.cook-finder-panel { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px 16px;
+  padding: 12px; margin-bottom: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.cook-finder-panel > p, .cook-finder-panel > small, .cook-finder-panel > .ingredient-chips { grid-column: 1 / -1; }
+.cook-finder-panel > .ingredient-chips { grid-row: 3; }
+.cook-finder-panel > small { font-size: .8rem; }
+#cook-on-hand { display: flex; align-items: end; gap: 8px; }
+#cook-on-hand .catalogue-field { flex: 1; }
+.cook-finder-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-block: 6px 12px; }
+.recipe-results-count { font-size: .9rem; }
+.recipe-info .cook-match-line { color: var(--ink); margin-top: 4px; }
+[data-action="cook-finder"][aria-pressed="true"] { background: var(--tint); border-color: var(--control-line); }
+@media (max-width: 520px) {
+  .cook-finder-panel { grid-template-columns: minmax(0, 1fr); }
+  .cook-finder-panel > .ingredient-chips { grid-row: auto; }
+}
 .ingredient-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .ingredient-chips:empty { display: none; }
 .ingredient-chip { gap: 4px; padding: 4px 8px; min-height: 35px; background: var(--tag); font-size: .85rem; }

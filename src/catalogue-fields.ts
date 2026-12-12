@@ -14,6 +14,7 @@ export function initCatalogueFields(savedNames: () => string[]) {
   const activeInput = (target: EventTarget | null) => target instanceof HTMLInputElement && target.dataset.catalogue ? target : null;
   const popup = (input: HTMLInputElement) => input.nextElementSibling as HTMLElement;
   const options = (input: HTMLInputElement) => Array.from(popup(input).querySelectorAll<HTMLElement>('[role=option]'));
+  let dialogPointerInput: HTMLInputElement | null = null;
 
   function highlight(input: HTMLInputElement, index: number) {
     options(input).forEach((row, i) => {
@@ -62,11 +63,21 @@ export function initCatalogueFields(savedNames: () => string[]) {
   });
   document.addEventListener('focusout', event => {
     const input = activeInput(event.target);
-    if (input) close(input);
+    // In a dialog the in-flow menu can move the clicked button before pointerup.
+    if (input && input !== dialogPointerInput) close(input);
   });
   document.addEventListener('pointerdown', event => {
     if ((event.target as HTMLElement).closest('.catalogue-suggestions [role=option]')) event.preventDefault();
+    const input = activeInput(document.activeElement);
+    if (input?.closest('dialog') && !popup(input).hidden) dialogPointerInput = input;
   });
+  const finishDialogPointer = () => {
+    const input = dialogPointerInput;
+    dialogPointerInput = null;
+    if (input) window.setTimeout(() => { if (document.activeElement !== input) close(input); }, 0);
+  };
+  document.addEventListener('pointerup', finishDialogPointer);
+  document.addEventListener('pointercancel', finishDialogPointer);
   document.addEventListener('click', event => {
     const row = (event.target as HTMLElement).closest<HTMLElement>('.catalogue-suggestions [role=option]');
     const input = activeInput(row?.parentElement?.previousElementSibling ?? null);

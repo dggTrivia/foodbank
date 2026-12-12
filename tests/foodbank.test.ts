@@ -7,6 +7,7 @@ import { stepAmounts, suggestedStepUses } from '../src/step-ingredients.ts';
 import { prepCheck, prepDay } from '../src/prep-check.ts';
 import { linkedRecipe, recipeLink } from '../src/recipe-link.ts';
 import { shoppingAisles, shoppingText } from '../src/shopping-view.ts';
+import { cookMatch, cookMatchSuggestions } from '../src/cook-match.ts';
 import type { Entry } from '../src/model.ts';
 import { approvedRecipeUrl, extractRecipe } from '../supabase/functions/import-recipe/extract.ts';
 
@@ -121,6 +122,18 @@ test('recipe links keep the Pages path and decode the recipe and version IDs', (
   assert.equal(new URL(url).pathname, '/foodbank/');
   assert.deepEqual(linkedRecipe(url), { id, version: 'batch' });
   assert.equal(linkedRecipe('https://example.test/foodbank/?recipe=wrong'), undefined);
+});
+
+test('cook finder uses staple levels, temporary checks, and distinct required ingredients', () => {
+  const ingredients = ['1 onion', '2 onions', '5 g salt', '200 ml water', 'Parsley (optional)', '2 cloves garlic', '100 g rice']
+    .map(parseIngredient);
+  const staples = new Map([['salt', 'Medium'], ['garlic', 'Low']] as const);
+  const initial = cookMatch(ingredients, staples, new Set());
+  assert.equal(initial.required, 5);
+  assert.deepEqual(initial.checks.map(({ key, low }) => [key, low]), [['onion', false], ['garlic', true], ['rice', false]]);
+  const after = cookMatch(ingredients, staples, new Set(['garlic', 'onion']));
+  assert.deepEqual(after.checks.map(item => item.key), ['rice']);
+  assert.equal(cookMatchSuggestions([initial, after], 1)[0].name, 'rice');
 });
 
 test('hosted importer extracts JSON-LD without accepting arbitrary origins or ports', () => {
