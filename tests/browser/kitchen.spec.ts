@@ -218,3 +218,75 @@ test('prep reminders appear before starting and stay available during a cook', a
   await card.getByText('Other prep reminders', { exact: true }).click();
   await expect(card.getByText(/Reserve 1\/2 cup/)).toBeVisible();
 });
+
+test('shopping groups remaining groceries by aisle and copies only what is left', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/');
+  await btn(page, 'Shopping').click();
+  const add = page.getByRole('combobox', { name: 'Grocery item' });
+  for (const name of ['2 onions', '1 litre milk', 'Olive oil']) {
+    await add.fill(name);
+    await btn(page, 'Add item').click();
+    await expect(add).toHaveValue('');
+  }
+  await expect(page.locator('.shop-aisle h3')).toHaveText(['Produce', 'Dairy & eggs', 'Seasonings & condiments']);
+  await page.getByRole('checkbox', { name: /^Olive oil$/i }).click();
+  await expect(page.locator('.bought-list')).toContainText('Picked up (1)');
+  await btn(page, 'Copy list').click();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toMatch(/Produce\r?\n- 2 onion/i);
+  expect(copied).toContain('Dairy & eggs');
+  expect(copied).not.toMatch(/olive oil/i);
+  await page.getByRole('checkbox', { name: /^milk$/i }).click();
+  await btn(page, 'Undo').click();
+  await expect(page.getByRole('checkbox', { name: /^milk$/i })).toBeFocused();
+});
+
+test('ingredient filters add up and can be removed one at a time', async ({ page }) => {
+  await examples(page);
+  const ingredient = page.getByRole('combobox', { name: 'Uses ingredients' });
+  await ingredient.fill('chickpeas');
+  await page.getByRole('option', { name: /^chickpeas Grains/i }).click();
+  await expect(btn(page, salad)).toBeVisible();
+  await expect(btn(page, pasta)).toHaveCount(0);
+  await ingredient.fill('garlic');
+  await ingredient.press('Enter');
+  await expect(btn(page, 'Remove ingredient filter: garlic')).toBeVisible();
+  await expect(btn(page, salad)).toHaveCount(0);
+  await btn(page, 'Remove ingredient filter: garlic').click();
+  await expect(btn(page, salad)).toBeVisible();
+});
+
+test('private links reopen a saved version and switching dishes preserves steps and timers', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.addInitScript(() => {
+    // A slow platform wake-lock request must leave cooking controls usable.
+    Object.defineProperty(navigator, 'wakeLock', { value: { request: () => new Promise(() => {}) } });
+  });
+  await examples(page);
+  await btn(page, pasta).click();
+  await btn(page, 'New version').click();
+  await page.getByRole('textbox', { name: 'Version name' }).fill('Pasta batch');
+  await btn(page, 'Save recipe').click();
+  await btn(page, 'Copy recipe link').click();
+  const link = await page.evaluate(() => navigator.clipboard.readText());
+  await btn(page, 'Recipes').click();
+  await page.goto(link);
+  await expect(page.getByRole('heading', { name: pasta })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Version' }).locator('option:checked')).toHaveText('Pasta batch');
+  await btn(page, 'Start cooking').click();
+  await page.getByRole('combobox', { name: 'Go to step' }).selectOption({ label: 'Step 3' });
+  await btn(page, 'Start 15 min timer').click();
+  const end = await page.locator('[data-timer-end]').getAttribute('data-timer-end');
+  await btn(page, 'Recipes').click();
+  await btn(page, salad).click();
+  await btn(page, 'Start cooking').click();
+  await btn(page, 'Switch dish').click();
+  await btn(page, 'Resume ' + pasta).click();
+  await expect(page.getByRole('heading', { name: pasta })).toBeVisible();
+  await expect(page.locator('#current-step')).toHaveText('Step 3 of 3');
+  await expect(page.locator('[data-timer-end]')).toHaveAttribute('data-timer-end', end!);
+  await btn(page, 'Recipes').click();
+  await btn(page, 'All cooks').click();
+  await expect(btn(page, 'Resume ' + salad)).toBeVisible();
+});

@@ -11,6 +11,7 @@ export const catalogue: CatalogueItem[] = Object.entries(catalogueGroups).flatMa
 
 const ingredientName = new Map(catalogue.flatMap(item =>
   [item.name, ...item.aliases].map(name => [labelKey(name), item.name] as const)));
+const ingredientCategories = new Map(catalogue.map(item => [labelKey(item.name), item.category]));
 const spellings = catalogue.map(item => ({
   item, words: [item.name, ...item.aliases].map(searchKey),
 }));
@@ -25,6 +26,10 @@ export function canonicalIngredient(name: string) {
   const prepared = key.replace(/^(?:(?:finely |roughly |thinly )?(?:chopped|diced|minced|sliced|grated|peeled) )+/, '')
     .replace(/, (?:finely |roughly |thinly )?(?:chopped|diced|minced|sliced|grated|peeled)$/, '');
   return ingredientName.get(key) ?? ingredientName.get(prepared) ?? name;
+}
+
+export function ingredientCategory(name: string) {
+  return ingredientCategories.get(labelKey(canonicalIngredient(name)));
 }
 
 // One insertion, deletion, substitution or adjacent transposition.

@@ -86,6 +86,12 @@ export function initCatalogueFields(savedNames: () => string[]) {
     if (event.key === 'Enter' && open && active >= 0) {
       event.preventDefault();
       choose(input, rows[active]);
+      return;
+    }
+    if (event.key === 'Enter' && input.dataset.catalogue === 'filter') {
+      event.preventDefault();
+      close(input);
+      input.form?.requestSubmit();
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (!open) refresh(input);

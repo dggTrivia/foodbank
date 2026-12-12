@@ -5,6 +5,9 @@ import { findVersion, shiftDate, sourceKey, totalTime, weekOf } from '../src/mod
 import { combineNeeds, limitingScale, metric, parseIngredient, scaledIngredient, servingScale } from '../src/quantities.ts';
 import { stepAmounts, suggestedStepUses } from '../src/step-ingredients.ts';
 import { prepCheck, prepDay } from '../src/prep-check.ts';
+import { linkedRecipe, recipeLink } from '../src/recipe-link.ts';
+import { shoppingAisles, shoppingText } from '../src/shopping-view.ts';
+import type { Entry } from '../src/model.ts';
 import { approvedRecipeUrl, extractRecipe } from '../supabase/functions/import-recipe/extract.ts';
 
 test('combine scaled versions and count each supply against the total once', () => {
@@ -100,6 +103,24 @@ test('recipe sources deduplicate common tracking URLs and dates use Monday weeks
   assert.equal(sourceKey('javascript:alert(1)'), '');
   assert.equal(weekOf('2026-12-13'), '2026-12-07');
   assert.equal(shiftDate('2026-12-28', 7), '2027-01-04');
+});
+
+test('shopping aisles reuse catalogue names and copied lists skip checked items', () => {
+  const rows: Entry<'item'>[] = [
+    { name: 'Olive oil', quantity: '2 tbsp', checked: true },
+    { name: 'Onions', quantity: '2', checked: false },
+    { name: 'Paper party hats', quantity: '', checked: false },
+  ].map((item, index) => ({ kind: 'item', id: String(index), revision: 1, data: { ...item, shopId: 'trip', sources: [] } }));
+  assert.deepEqual(shoppingAisles(rows).map(([aisle]) => aisle), ['Produce', 'Seasonings & condiments', 'Household & other']);
+  assert.equal(shoppingText('Weeknight shop', rows), 'Weeknight shop\n\nProduce\n- 2 Onions\n\nHousehold & other\n- Paper party hats');
+});
+
+test('recipe links keep the Pages path and decode the recipe and version IDs', () => {
+  const id = '1d35bcdc-3e33-48bc-87ed-3da567950a46';
+  const url = recipeLink('https://example.test/foodbank/#main', id, 'batch');
+  assert.equal(new URL(url).pathname, '/foodbank/');
+  assert.deepEqual(linkedRecipe(url), { id, version: 'batch' });
+  assert.equal(linkedRecipe('https://example.test/foodbank/?recipe=wrong'), undefined);
 });
 
 test('hosted importer extracts JSON-LD without accepting arbitrary origins or ports', () => {
